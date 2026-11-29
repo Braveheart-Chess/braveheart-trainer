@@ -2,14 +2,15 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
 
-# One run per PR per kind of event; a new push cancels the previous run for
-# that push stream. A body or title edit (`edited`) gets its own stream so it
-# can never cancel a run that is checking the code: Release Please pushes and
-# edits in the same second, and a cancelled check run blocks the merge.
+# One run per PR; a new push cancels the previous run. This workflow never
+# runs on `edited`: a title or body edit cannot change what these jobs check,
+# and a job skipped on an edit would post a skipped check run, which GitHub
+# counts as passing. One such run let a PR with failing Tests merge. The
+# title check, the only one an edit can change, lives in pr-title.yml.
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && 'edited' || 'code' }}
+  group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions: {}
@@ -28,7 +29,7 @@ jobs:
     # merged under a lowercase Conventional Commit title instead, so the
     # commit that lands on main still conforms. A skipped job satisfies the
     # required status check.
-    if: github.event.pull_request.user.login != 'dependabot[bot]' && github.event.action != 'edited'
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     permissions:
       contents: read
     steps:
@@ -53,30 +54,9 @@ jobs:
       - name: Unit test the only-coauthor-trailers rule
         run: node --test "tools/commitlint/*.test.mjs"
 
-  pr-title:
-    name: PR title
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      # Squash merges use the PR title as the commit message, so it goes
-      # through the same commitlint config as a commit: type, scope, case and
-      # length. Dependabot's `chore(deps): ...` titles pass as they are.
-      - name: Lint the title as a commit header
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: printf '%s\n' "$PR_TITLE" | npx commitlint --verbose
-
   nnue-diagrams:
     name: NNUE diagrams
     runs-on: ubuntu-latest
-    if: github.event.action != 'edited'
     permissions:
       contents: read
     steps:
@@ -97,15 +77,12 @@ jobs:
       - name: Unit test the diagram tool
         run: node --test "tools/nnue-diagrams/*.test.mjs"
 
-  # The code jobs skip on `edited`: a title or body edit cannot change what
-  # they check, and a skipped job satisfies the required status check.
   # Each covers both workspaces: nnue-eval's at the root, and the trainer's,
   # built without a GPU backend (the backends need CUDA or Metal; Train and
   # GPU smoke build them on the instance).
   fmt:
     name: Format
     runs-on: ubuntu-latest
-    if: github.event.action != 'edited'
     permissions:
       contents: read
     steps:
@@ -119,7 +96,6 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
-    if: github.event.action != 'edited'
     permissions:
       contents: read
     steps:
@@ -138,7 +114,6 @@ jobs:
   test:
     name: Tests
     runs-on: ubuntu-latest
-    if: github.event.action != 'edited'
     permissions:
       contents: read
     steps:
