@@ -1,6 +1,6 @@
 name: Train
 
-# Train NNUE nets on a GPU task (jaws's remote-task, profile
+# Train NNUE nets on a GPU task (JWall Engineering's remote-task, profile
 # gpu: one on-demand g6.xlarge with an NVIDIA L4). Each net runs
 # ci/train-task.sh: download the dataset's positions, prepare (split by
 # worker, seeded shuffle), train with bullet, check the engine's evaluation
@@ -129,7 +129,7 @@ jobs:
       max-parallel: 1 # the G and VT on-demand quota (5 vCPUs) fits one g6.xlarge
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.nets) }}
-    uses: Jaws-Platform/jaws/.github/workflows/remote-task.yml@v0.76.0
+    uses: JWall-Engineering/platform/.github/workflows/remote-task.yml@live
     with:
       project: braveheart-trainer
       profile: gpu
