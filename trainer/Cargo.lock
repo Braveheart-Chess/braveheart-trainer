@@ -52,13 +52,13 @@ dependencies = [
 
 [[package]]
 name = "braveheart-core"
-version = "0.55.0"
-source = "git+https://github.com/Braveheart-Chess/braveheart?tag=v0.55.0#176fc5e44c4a8f8e4d27b365eb6a05bdafd00beb"
+version = "0.55.1"
+source = "git+https://github.com/Braveheart-Chess/braveheart?tag=v0.55.1#ca62469d66a7f902cbe128ef40ca81f51e720c8d"
 
 [[package]]
 name = "braveheart-search"
-version = "0.55.0"
-source = "git+https://github.com/Braveheart-Chess/braveheart?tag=v0.55.0#176fc5e44c4a8f8e4d27b365eb6a05bdafd00beb"
+version = "0.55.1"
+source = "git+https://github.com/Braveheart-Chess/braveheart?tag=v0.55.1#ca62469d66a7f902cbe128ef40ca81f51e720c8d"
 dependencies = [
  "braveheart-core",
  "serde",
