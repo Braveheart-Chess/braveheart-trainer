@@ -14,8 +14,21 @@ name = "nnue-eval"
 path = "src/main.rs"
 
 [dependencies]
-braveheart-core.workspace = true
-braveheart-search.workspace = true
+# The engine, pinned to one release: nnue-eval scores a trained net with the
+# engine's own loader and quantized evaluation, and the trainer's tests check
+# its layout against the same release (trainer/Cargo.toml pins the same tag;
+# tests/engine_pin.rs checks that). Moving the pin is a deliberate change of
+# which engine a net is checked against.
+#
+# Both crates must share one tag. braveheart-search brings its own copy of
+# braveheart-core, and if the tags differ Cargo builds two cores whose types
+# don't match. Dependabot bumps the two together, here and in trainer/, through
+# the braveheart-engine group in .github/dependabot.yml. The pins live here
+# rather than in the root [workspace.dependencies] because Dependabot doesn't
+# update git tags there: it only rewrites Cargo.lock, and then --locked builds
+# fail.
+braveheart-core = { git = "https://github.com/Braveheart-Chess/braveheart", tag = "v0.55.1" }
+braveheart-search = { git = "https://github.com/Braveheart-Chess/braveheart", tag = "v0.55.1" }
 serde_json = "1.0"
 
 [lints]

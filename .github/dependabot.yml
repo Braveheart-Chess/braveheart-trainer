@@ -8,20 +8,24 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore(deps)
-  # nnue-eval's workspace.
+  # nnue-eval's workspace (/) and the trainer's own workspace and lock
+  # (/trainer), in one entry so the engine group below spans both.
   - package-ecosystem: cargo
-    directory: /
+    directories:
+      - /
+      - /trainer
     schedule:
       interval: weekly
     commit-message:
       prefix: chore(deps)
-  # The trainer's own workspace and lock.
-  - package-ecosystem: cargo
-    directory: /trainer
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: chore(deps)
+    # braveheart-core and braveheart-search come from one repo and one tag,
+    # and both workspaces must pin the same one (crates/nnue-eval/tests/
+    # engine_pin.rs). Bumped one at a time, or one directory at a time, they
+    # leave two copies of core in a build, or two engines across the repo.
+    groups:
+      braveheart-engine:
+        patterns:
+          - "braveheart-*"
   - package-ecosystem: npm
     directory: /
     schedule:
