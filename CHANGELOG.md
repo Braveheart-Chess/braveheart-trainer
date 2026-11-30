@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.3.1...v0.3.2) (2026-11-30)
+
+
+### Documentation
+
+* **repo:** name JWall Engineering LLC as the copyright holder ([#34](https://github.com/Braveheart-Chess/braveheart-trainer/issues/34)) ([81cdf4f](https://github.com/Braveheart-Chess/braveheart-trainer/commit/81cdf4f3a82a22b0c7cb2176f76869082ce263b1))
+
 ## [0.3.1](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.3.0...v0.3.1) (2026-11-29)
 
 
