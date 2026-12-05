@@ -13,7 +13,9 @@ set -euo pipefail
 : "${OUT_DIR:?OUT_DIR is not set}"
 scratch="${SCRATCH_DIR:-/tmp}/gpu-smoke"
 mkdir -p "$scratch"
-positions=s3://jaws-braveheart-selfplay-positions
+positions_bucket=$(<ci/positions-bucket)
+: "${positions_bucket:?ci/positions-bucket is empty}"
+positions="s3://$positions_bucket"
 nets=s3://jaws-braveheart-trainer-nets
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 summary="$OUT_DIR/summary.txt"

@@ -81,7 +81,6 @@ jobs:
           BUCKETS: ${{ inputs.output-buckets }}
           KINGS: ${{ inputs.king-buckets }}
           RUN_ID: ${{ github.run_id }}
-          POSITIONS_BUCKET: jaws-braveheart-selfplay-positions
         run: |
           [[ "$NET_ID" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::net-id must be lower-case letters, digits and '-'"; exit 1; }
           [[ "$SUPERBATCHES" =~ ^[0-9]+$ ]] && [ "$SUPERBATCHES" -ge 1 ] && [ "$SUPERBATCHES" -le 200 ] || { echo "::error::superbatches must be 1..200"; exit 1; }
@@ -93,7 +92,9 @@ jobs:
           bucket=$(yq -r '[.components[] | select(.kind == "dataset")][0].bucket // ""' jaws.yaml)
           prefix=$(yq -r '[.components[] | select(.kind == "dataset")][0].prefix // ""' jaws.yaml)
           [ -n "$bucket" ] && [ -n "$prefix" ] || { echo "::error::no dataset component in jaws.yaml"; exit 1; }
-          positions="s3://$POSITIONS_BUCKET/data/selfplay"
+          positions_bucket=$(<ci/positions-bucket)
+          [ -n "$positions_bucket" ] || { echo "::error::ci/positions-bucket is empty"; exit 1; }
+          positions="s3://$positions_bucket/data/selfplay"
           # One --dataset per generation, as a JSON array of arguments.
           datasets=$(echo "$GENERATIONS" | tr ',' '\n' | sort -nu \
             | jq -R --arg base "$positions/v1" '["--dataset", "\($base)/gen=\(.)/"]' | jq -sc 'add')
