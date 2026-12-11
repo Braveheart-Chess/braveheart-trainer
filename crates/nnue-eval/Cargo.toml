@@ -27,8 +27,8 @@ path = "src/main.rs"
 # rather than in the root [workspace.dependencies] because Dependabot doesn't
 # update git tags there: it only rewrites Cargo.lock, and then --locked builds
 # fail.
-braveheart-core = { git = "https://github.com/Braveheart-Chess/braveheart", tag = "v0.55.1" }
-braveheart-search = { git = "https://github.com/Braveheart-Chess/braveheart", tag = "v0.55.1" }
+braveheart-core = { git = "https://github.com/Braveheart-Chess/braveheart", tag = "v0.55.3" }
+braveheart-search = { git = "https://github.com/Braveheart-Chess/braveheart", tag = "v0.55.3" }
 serde_json = "1.0"
 
 [lints]

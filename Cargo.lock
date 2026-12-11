@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "braveheart-core"
-version = "0.55.1"
-source = "git+https://github.com/Braveheart-Chess/braveheart?tag=v0.55.1#ca62469d66a7f902cbe128ef40ca81f51e720c8d"
+version = "0.55.3"
+source = "git+https://github.com/Braveheart-Chess/braveheart?tag=v0.55.3#9341a3a9e34bb63cc6cf83be4ba03784c4ff0a9f"
 
 [[package]]
 name = "braveheart-nnue-eval"
@@ -18,8 +18,8 @@ dependencies = [
 
 [[package]]
 name = "braveheart-search"
-version = "0.55.1"
-source = "git+https://github.com/Braveheart-Chess/braveheart?tag=v0.55.1#ca62469d66a7f902cbe128ef40ca81f51e720c8d"
+version = "0.55.3"
+source = "git+https://github.com/Braveheart-Chess/braveheart?tag=v0.55.3#9341a3a9e34bb63cc6cf83be4ba03784c4ff0a9f"
 dependencies = [
  "braveheart-core",
  "serde",
