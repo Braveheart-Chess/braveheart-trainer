@@ -1372,6 +1372,7 @@ For every net trained on the GPU task, kept or not:
 | Fixture | Data and settings | Record |
 | --- | --- | --- |
 | `fixture-restore` · 2026-12-13 | Synthetic positions only, 128-wide single-bucket network, WDL 0.5, twelve superbatches, local CPU | [Control, interrupted attempts, negative controls, digest and engine checks](restore.md#local-record-on-13-december-2026) |
+| `fixture-restore` · review on 2026-12-13 | Same synthetic inputs, settings and net digest | [Two failed controls, corrected run and clean rebuild](restore.md#review-checks) |
 
 This fixture has no self-play generation, candidate status or strength test.
 The existing research nets and their records are unchanged.

@@ -27,8 +27,9 @@ shards in S3 ──▶ prepare ──▶ train.data, val.data ──▶ train �
      (scattered to 256 bucket files, each Fisher-Yates shuffled, so memory
      stays small).
    - **Check:** the record count must equal the manifests' sum, or it fails.
-   - **Outputs:** `split.json` (seeds, the validation workers, counts and the
-     SHA-256 of both files) and `check.fens` (held-out positions for the
+   - **Outputs:** `split.json` (seeds, the validation workers, a digest of
+     the training workers, counts and the SHA-256 of both files) and
+     `check.fens` (held-out positions for the
      check).
    - **Reproducible:** the same shards and seeds give byte-identical files,
      on any number of threads. The SHA-256s are computed as the files are

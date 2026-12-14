@@ -59,7 +59,12 @@ local bytes. They carry no storage service version IDs or launch authority.
 Plain `train` keeps its existing training path. The recoverable path is
 opt-in. Use a private filesystem with atomic directory rename, hard links
 and directory sync. The supervisor supplies immutable prepared inputs
-and a fresh, previously absent output directory for each attempt.
+and a fresh, previously absent output directory for each attempt. Its
+parent must already exist outside the inputs and the checkpoint being read.
+Use this revision of `prepare` for new campaigns. It adds
+`train_workers_sha256` to `split.json`, the SHA-256 of the compact JSON
+array of distinct training worker keys in first appearance order. Older
+prepared files still work for plain training.
 
 - Start with `train`, the original training flags, `--campaign ID`,
   `--attempt 1` and `--out DIR`. A planned stop can use `--stop-after N`
@@ -86,9 +91,11 @@ moments, raw and quantized files, previous raw snapshots and a single
 ordered loss history. Earlier snapshots share storage within the private
 attempt. Treat committed files as immutable and keep them indefinitely.
 
-A restore copies only the validated inventory. It checks the labeled
-tensors before invoking Bullet, then round-trips through Bullet before
-the first update. With the current constant WDL and StepLR schedules,
+A restore checks the inventory before copying it into private staging.
+It verifies the labeled tensors, then checks the committed next batch
+through Bullet's reader at the absolute offset. Only after Bullet loads
+and re-exports matching state does the imported directory become visible.
+With the current constant WDL and StepLR schedules,
 the absolute superbatch determines both rates. No random draws follow
 initialization. A stochastic loader or a different scheduler would need
 its own state and another restore test.
@@ -142,3 +149,15 @@ attempts even through symlinks, missing lineage, changed training worker
 membership, an invalid Bullet round-trip, incomplete terminal state, changed
 executables, missing log evidence and incorrect validation counts. A rejected
 import must never expose a named checkpoint.
+
+| Local attempt on 13 December 2026 | Observation |
+| --- | --- |
+| Review of `b63cc81` | On disposable copies, terminal finalization accepted output inside its source. The local result check also accepted a truncated momentum file. Both copies are retained as failed controls. |
+| Review run at `de9bd08` | Both regressions were rejected. All 56 denials passed. Restores after 4 and 8 matched the remaining 24 and 12 updates, including the first. Finalization ran zero updates. |
+| Fresh clone at `de9bd08` | Repeated the full suite with the same results. In each run the child was killed after update 25, with 24 updates committed. |
+
+Both runs used the original command and fixture above. The net digest,
+size, four engine checks and error measurements matched the original run.
+Each result now requires the original build digests, complete terminal
+checkpoint inventory, terminal log entry and expected validation counts.
+The proof still applies only to the local CPU fixture.
