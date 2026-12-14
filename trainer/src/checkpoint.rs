@@ -14,7 +14,8 @@ use bullet_lib::{
     },
     value::{ValueTrainer, loader::DirectSequentialDataLoader},
 };
-use bulletformat::ChessBoard;
+use bullet_trainer::reader::DataReader;
+use bulletformat::{BulletFormat, ChessBoard};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -152,7 +153,20 @@ fn revision(package: &str) -> Result<&'static str> {
     Ok(revision)
 }
 
+fn digest(s: &Value) -> bool {
+    s.as_str().is_some_and(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
 fn prepared(dir: &Path) -> Result<(Value, usize)> {
+    for name in ["split.json", "train.data", "val.data", "check.fens"] {
+        if !dir.join(name).symlink_metadata()?.is_file() {
+            return Err(format!("expected regular prepared file {name}").into());
+        }
+    }
     let mut split: Value = serde_json::from_slice(&fs::read(dir.join("split.json"))?)?;
     let fields = split.as_object_mut().ok_or("invalid prepared split")?;
     // Only these fields vary when the same selection is prepared elsewhere.
@@ -161,9 +175,18 @@ fn prepared(dir: &Path) -> Result<(Value, usize)> {
     if split["schema"] != "rusty-chess-prepared/1"
         || split["format"] != format!("bulletformat 1.8.0 ChessBoard, {RECORD} bytes per record")
         || split["workers"]["train"].as_u64().unwrap_or(0) == 0
+        || !digest(&split["train_workers_sha256"])
         || !split["val_workers"].as_array().is_some_and(|workers| {
             !workers.is_empty()
-                && workers.iter().all(Value::is_string)
+                && workers
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|w| !w.is_empty()))
+                && workers
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    == workers.len()
                 && split["workers"]["val"].as_u64() == Some(workers.len() as u64)
         })
         || !split["split_seed"].is_u64()
@@ -220,6 +243,27 @@ fn next_batch(path: &Path, offset: usize, count: usize) -> Result<String> {
     Ok(hex(&h.hash.finalize()))
 }
 
+// The manifest predicts the next bytes using a file seek. On restore, check
+// the actual Bullet reader at the absolute offset, including a wrapped batch.
+fn check_reader(
+    loader: &impl DataReader<ChessBoard>,
+    skip: usize,
+    mut count: usize,
+    expected: &Value,
+) -> Result<()> {
+    let mut h = Sha256::new();
+    loader.read_chunks(skip, |chunk| {
+        let take = count.min(chunk.len());
+        h.update(ChessBoard::as_bytes_slice(&chunk[..take]));
+        count -= take;
+        count == 0
+    });
+    if count != 0 || hex(&h.finalize()) != *expected {
+        return Err("Bullet reader disagrees with the committed next batch".into());
+    }
+    Ok(())
+}
+
 fn validate_log(history: &str, done: usize, batches: usize) -> Result<()> {
     let mut rows = history.lines();
     for sb in 1..=done {
@@ -249,6 +293,23 @@ fn safe_name(s: &str) -> bool {
         && s.starts_with(|c: char| c.is_ascii_alphanumeric())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn output_parent(root: &Path) -> Result<PathBuf> {
+    let parent = root.parent().ok_or("missing output directory name")?;
+    Ok(if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    }
+    .canonicalize()?)
+}
+
+fn separate_output(root: &Path, input: &Path) -> Result<()> {
+    if output_parent(root)?.starts_with(input.canonicalize()?) {
+        return Err("attempt output would modify a read-only input".into());
+    }
+    Ok(())
 }
 
 pub struct Campaign {
@@ -339,6 +400,7 @@ impl Campaign {
         {
             return Err("invalid schedule or validation settings".into());
         }
+        separate_output(Path::new(settings.output_directory), data)?;
         let (inputs, records) = prepared(data)?;
         let binding = json!({
             "campaign":campaign, "net_id":schedule.net_id,
@@ -373,6 +435,7 @@ impl Campaign {
                 return Err("a continuation requires --resume and --resume-sha256 together".into());
             }
         }
+        File::open(output_parent(&run.root)?)?.sync_all()?;
         Ok(Some(run))
     }
 
@@ -437,6 +500,7 @@ impl Campaign {
     }
 
     fn import(&mut self, src: &Path, pin: &str, finalize: bool) -> Result<()> {
+        separate_output(&self.root, src)?;
         let manifest = src.join("checkpoint.json");
         if !src.symlink_metadata()?.is_dir()
             || !manifest.symlink_metadata().is_ok_and(|m| m.is_file())
@@ -462,6 +526,12 @@ impl Campaign {
             || finalize != (sb == self.stop)
         {
             return Err("invalid attempt or cursor, use finalize only at the original end".into());
+        }
+        let first = sb <= self.schedule.save_rate;
+        if (first && (!doc["parent_sha256"].is_null() || previous != 1))
+            || (!first && !digest(&doc["parent_sha256"]))
+        {
+            return Err("invalid checkpoint lineage".into());
         }
         // Import a closed inventory into fresh private storage. Never pass
         // attacker-controlled paths or unchecked lengths to the Bullet parser.
@@ -503,6 +573,9 @@ impl Campaign {
         for name in files {
             let dst = stage.join(&name);
             fs::create_dir_all(dst.parent().unwrap())?;
+            if doc["files"][&name]["bytes"] != src.join(&name).metadata()?.len() {
+                return Err(format!("corrupt checkpoint part {name}").into());
+            }
             fs::copy(src.join(&name), &dst)?;
             if doc["files"][&name]["sha256"] != hash(&dst)? {
                 return Err(format!("corrupt checkpoint part {name}").into());
@@ -514,7 +587,6 @@ impl Campaign {
         self.completed = sb;
         self.parent = Some(pin.to_owned());
         fs::write(stage.join("checkpoint.json"), bytes)?;
-        fs::rename(stage, self.current())?;
         Ok(())
     }
 
@@ -551,23 +623,27 @@ impl Campaign {
         }
         let bytes = self.manifest(dir, sb, self.attempt, self.parent.as_deref())?;
         let pin = hex(&Sha256::digest(&bytes));
+        File::create_new(dir.join("checkpoint.json"))?.write_all(&bytes)?;
+        self.publish(dir, sb)?;
+        self.completed = sb;
+        self.parent = Some(pin.clone());
+        println!("checkpoint committed superbatch={sb} sha256={pin}");
+        Ok(())
+    }
+
+    fn publish(&self, dir: &Path, sb: usize) -> Result<()> {
         // Only the final directory is discoverable as a committed save.
         for name in self.files(sb) {
             File::open(dir.join(name))?.sync_all()?;
         }
         File::open(dir.join(OPT))?.sync_all()?;
-        if self.completed != 0 {
+        if sb > self.schedule.save_rate {
             File::open(dir.join("history"))?.sync_all()?;
         }
-        let mut manifest = File::create_new(dir.join("checkpoint.json"))?;
-        manifest.write_all(&bytes)?;
-        manifest.sync_all()?;
+        File::open(dir.join("checkpoint.json"))?.sync_all()?;
         File::open(dir)?.sync_all()?;
         fs::rename(dir, self.root.join(self.folder(sb)))?;
         File::open(&self.root)?.sync_all()?;
-        self.completed = sb;
-        self.parent = Some(pin.clone());
-        println!("checkpoint committed superbatch={sb} sha256={pin}");
         Ok(())
     }
 
@@ -590,7 +666,18 @@ impl Campaign {
         let as_str = |path: &Path| path.to_string_lossy().into_owned();
         let loaded = scratch.join("loaded");
         if self.completed != 0 {
-            let current = self.current();
+            let current = self.root.join(".import");
+            if self.completed < self.stop {
+                let doc: Value =
+                    serde_json::from_slice(&fs::read(current.join("checkpoint.json"))?)?;
+                let steps = self.schedule.steps;
+                check_reader(
+                    loader,
+                    self.completed * steps.batches_per_superbatch * steps.batch_size,
+                    steps.batch_size,
+                    &doc["next"]["batch_sha256"],
+                )?;
+            }
             trainer
                 .optimiser
                 .load_from_checkpoint(&as_str(&current.join(OPT)))
@@ -601,6 +688,7 @@ impl Campaign {
                     return Err(format!("Bullet failed to round-trip {name}").into());
                 }
             }
+            self.publish(&current, self.completed)?;
             println!(
                 "verified load superbatch={} sha256={}",
                 self.completed,
@@ -659,6 +747,44 @@ impl Campaign {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_requires_the_complete_wrapped_batch_in_order() {
+        #[derive(Clone)]
+        struct Chunks;
+        impl DataReader<ChessBoard> for Chunks {
+            fn read_chunks<F: FnMut(&[ChessBoard]) -> bool>(&self, skip: usize, mut f: F) {
+                assert_eq!(skip, 192);
+                if !f(&[ChessBoard::default()]) {
+                    f(&[
+                        ChessBoard {
+                            score: 42,
+                            ..Default::default()
+                        },
+                        ChessBoard::default(),
+                    ]);
+                }
+            }
+        }
+        let batch = [
+            ChessBoard::default(),
+            ChessBoard {
+                score: 42,
+                ..Default::default()
+            },
+        ];
+        let hash = |b: &[ChessBoard]| json!(hex(&Sha256::digest(ChessBoard::as_bytes_slice(b))));
+        check_reader(&Chunks, 192, 2, &hash(&batch)).unwrap();
+        assert!(check_reader(&Chunks, 192, 2, &hash(&[batch[1], batch[0]])).is_err());
+        assert!(check_reader(&Chunks, 192, 4, &hash(&[batch[0], batch[1], batch[0]])).is_err());
+    }
+
+    #[test]
+    fn output_cannot_be_nested_in_an_input() {
+        assert!(separate_output(Path::new("src/fresh"), Path::new("src")).is_err());
+        assert!(separate_output(Path::new("src/../src/fresh"), Path::new("src")).is_err());
+        separate_output(Path::new("fresh"), Path::new("src")).unwrap();
+    }
 
     #[test]
     fn loss_history_includes_batch_zero_every_32_and_last_once() {

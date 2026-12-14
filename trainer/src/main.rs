@@ -466,6 +466,7 @@ fn prepare(args: &[String]) -> Result<(), String> {
         "shards": list.len(),
         "records": {"train": counts[0], "val": counts[1]},
         "workers": {"train": train_workers.len(), "val": val_workers.len()},
+        "train_workers_sha256": checkpoint::hex(&Sha256::digest(serde_json::to_vec(&train_workers).unwrap())),
         "val_workers": val_workers,
         "val_fraction": val_fraction,
         "split_seed": split_seed,
