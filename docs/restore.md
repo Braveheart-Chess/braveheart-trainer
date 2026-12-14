@@ -133,3 +133,12 @@ All completed copies produced the 197,440-byte synthetic net with SHA-256
 The final run checked four sampled positions. The engine reported mean
 absolute difference 4.44 cp and maximum 4.86 cp. These are local compatibility
 checks on synthetic inputs and say nothing about playing strength.
+
+## Review checks
+
+Retain the original equality criteria. Require the same net and all previous
+denials after tightening the checkpoint and result checks. Reject nested
+attempts even through symlinks, missing lineage, changed training worker
+membership, an invalid Bullet round-trip, incomplete terminal state, changed
+executables, missing log evidence and incorrect validation counts. A rejected
+import must never expose a named checkpoint.

@@ -51,6 +51,7 @@ def pin():
 
 
 def verify(folder, expected):
+    require(folder.is_dir() and not folder.is_symlink(), "unsafe result directory")
     require(sha(folder / "result.json") == expected, "result digest changed")
     result = read(folder / "result.json")
     require(
@@ -68,28 +69,58 @@ def verify(folder, expected):
         )
     record = read(folder / "training.json")
     require(
-        record["check_passed"] is True
+        record["schema"] == "braveheart-offline-training/1"
+        and record["check_passed"] is True
         and record["engine_pin"] == pin()
+        and record["engine_pin"][1] == record["binding"]["engine_rev"]
+        and record["net_id"] == record["binding"]["net_id"]
         and record["net_sha256"] == sha(folder / "net.nnue"),
         "unverified engine check",
     )
     return record
 
 
-def seal(out, terminal, data, engine, expected):
+def seal(out, terminal, data, engine, expected, builds):
     """Verify the closed seven-file inventory before committing result.json."""
     require(sha(terminal / "checkpoint.json") == expected, "wrong terminal checkpoint")
     checkpoint = read(terminal / "checkpoint.json")
     binding = checkpoint["binding"]
     end = binding["superbatches"]
     require(
-        checkpoint["next"] is None
+        checkpoint["schema"] == "braveheart-checkpoint/1"
+        and checkpoint["next"] is None
         and checkpoint["completed_superbatch"] == end
         and binding["backend"] == "cpu-reference",
         "expected terminal reference checkpoint",
     )
-    for name in ("log.txt", "quantised.bin"):
-        require(sha(terminal / name) == checkpoint["files"][name]["sha256"], f"changed {name}")
+    require(binding["trainer_sha256"] == builds["trainer"], "wrong trainer build")
+    require(sha(engine) == builds["engine"], "wrong engine build")
+    expected_steps = list(range(binding["checkpoint_every"], end, binding["checkpoint_every"])) + [end]
+    parts = {
+        "log.txt", "quantised.bin", "raw.bin",
+        "optimiser_state/weights.bin", "optimiser_state/momentum.bin", "optimiser_state/velocity.bin",
+        *(f"history/{n}.bin" for n in expected_steps[:-1]),
+    }
+    inventory = parts | {"checkpoint.json"} | {str(Path(p).parent) for p in parts if "/" in p}
+    paths = list(terminal.rglob("*"))
+    require(
+        not terminal.is_symlink() and not any(p.is_symlink() for p in paths)
+        and {str(p.relative_to(terminal)) for p in paths} == inventory
+        and set(checkpoint["files"]) == parts,
+        "wrong terminal inventory",
+    )
+    for name in sorted(parts):
+        path = terminal / name
+        require(
+            dict(sha256=sha(path), bytes=path.stat().st_size) == checkpoint["files"][name],
+            f"changed {name}",
+        )
+    log = (out.parent / "train.log").read_text().splitlines()
+    require(
+        any(f"{action} superbatch={end} sha256={expected}" in log
+            for action in ("checkpoint committed", "verified load")),
+        "missing terminal commitment",
+    )
     require(sha(out / "net.nnue") == sha(terminal / "quantised.bin"), "net differs from checkpoint")
     sample = (data / "check.fens").read_text().splitlines()
     checks = read(out / "eval_check.json")
@@ -109,9 +140,14 @@ def seal(out, terminal, data, engine, expected):
     validation = read(out / "validation.json")
     with (out / "val_losses.txt").open() as f:
         scores = list(csv.DictReader(f))
-    expected_steps = list(range(binding["checkpoint_every"], end, binding["checkpoint_every"])) + [end]
+    held_out = min(binding["val_positions"], split["records"]["val"])
     require(
-        [p["superbatch"] for p in validation["points"]] == expected_steps
+        validation["val_positions"] == held_out
+        and validation["train_sample_positions"] == min(held_out, split["records"]["train"])
+        and validation["checkpoint_every"] == binding["checkpoint_every"]
+        and 0 <= validation["scorer_max_diff_cp"] <= 0.5
+        and [p["superbatch"] for p in validation["points"]] == expected_steps
+        and validation["best_superbatch"] == min(validation["points"], key=lambda p: p["val_loss"])["superbatch"]
         and [int(p["superbatch"]) for p in scores] == expected_steps
         and all(
             math.isfinite(p[k]) and float(row[k]) == p[k]
@@ -153,7 +189,7 @@ def seal(out, terminal, data, engine, expected):
             net_sha256=sha(folder / "net.nnue"),
             binding=binding,
             engine_pin=version,
-            engine_sha256=sha(engine),
+            engine_sha256=builds["engine"],
             check_passed=True,
             check=message.strip(),
             validation=validation,

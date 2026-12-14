@@ -99,7 +99,9 @@ def prepare(work, threads):
     )
     split = read(data / "split.json")
     require(
-        split["val_workers"] == ["offline/restore/2"] and split["records"] == {"train": 49, "val": 8192},
+        split["val_workers"] == ["offline/restore/2"]
+        and split["train_workers_sha256"] == hashlib.sha256(b'["offline/restore/1"]').hexdigest()
+        and split["records"] == {"train": 49, "val": 8192},
         "unexpected worker split",
     )
     checks = (data / "check.fens").read_text().splitlines()
@@ -125,6 +127,8 @@ def train(
     if source:
         opts.update(resume=source, resume_sha256=digest)
     opts.update(kwargs)
+    target = opts["out"]
+    existed = target.exists()
     cmd = [TRAINER, action]
     for k, v in opts.items():
         if v is not None:
@@ -134,10 +138,12 @@ def train(
         kill_during_nine(cmd, work)
     else:
         run(cmd, work / "train.log", failure)
-    if failure:
+    if failure and not existed:
         require(
-            not (out / "updates.jsonl").exists() and not (out / "net.nnue").exists(),
-            "a refused input produced an update or model",
+            not (target / "updates.jsonl").exists()
+            and not (target / "net.nnue").exists()
+            and all(p.parent.name == ".import" for p in target.glob("*/checkpoint.json")),
+            "a refused input exposed a checkpoint, update or model",
         )
     return out
 
@@ -247,12 +253,10 @@ def copy_checkpoint(out, n, work):
     return source, digest
 
 
-def completed(out, data):
+def completed(out, data, builds):
     terminal = checkpoint(out, 12)
     pin = sha(terminal / "checkpoint.json")
-    log = (out.parent / "train.log").read_text()
-    require(f"superbatch=12 sha256={pin}" in log, "no trusted terminal digest")
-    result, record = seal(out, terminal, data, ENGINE, pin)
+    result, record = seal(out, terminal, data, ENGINE, pin, builds)
     print(f"{out.parent.name}  net {record['net_sha256']}  {record['check']}", flush=True)
     return dict(net=record["net_sha256"], checkpoint=pin, result=result, check=record["check"])
 
@@ -275,11 +279,12 @@ def compare(control, other):
 
 
 def exercise(root):
+    builds = dict(trainer=sha(TRAINER), engine=sha(ENGINE))
     control = root / "control"
     data = prepare(control, 1)
     reference = train(control, data)
     expected = check_updates(reference, data)
-    results = {"control": completed(reference, data)}
+    results = {"control": completed(reference, data, builds)}
     for n in (4, 8):
         prefix = train(
             root / f"prefix-{n}", data, **({"stop_after": 4} if n == 4 else {"interrupt": True})
@@ -309,7 +314,7 @@ def exercise(root):
             prior = sha(manifest)
         compare(reference, resumed)
         results[f"from-{n}"] = dict(
-            completed(resumed, recovered),
+            completed(resumed, recovered, builds),
             restored=pin,
             prefix_updates=len(updates(prefix)),
             discarded_updates=len(updates(prefix)) - n * 3,
@@ -324,17 +329,17 @@ def exercise(root):
     finalized = train(finish, data, source=source, digest=pin, action="finalize", attempt=3)
     require(not updates(finalized), "finalization ran training")
     compare(reference, finalized)
-    results["finalize"] = completed(finalized, data)
+    results["finalize"] = completed(finalized, data, builds)
     print("PASS terminal restore with zero further updates")
-    cases = negatives(root, reference, data, results["control"]["result"])
+    cases = negatives(root, reference, data, results["control"]["result"], builds)
+    require(builds == dict(trainer=sha(TRAINER), engine=sha(ENGINE)), "binaries changed during test")
     write(
         root / "evidence.json",
         dict(
             results=results,
             negatives=cases,
             control_updates=len(expected),
-            engine=sha(ENGINE),
-            trainer=sha(TRAINER),
+            **builds,
             fixture="synthetic",
             hardware="CPU",
             gpu_qualified=False,
@@ -386,7 +391,7 @@ def encoded(manifest):
     return json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False)
 
 
-def negatives(root, reference, data, result_pin):
+def negatives(root, reference, data, result_pin, builds):
     bad = root / "denied"
     cases = []
     src = checkpoint(reference, 8)
@@ -424,6 +429,29 @@ def negatives(root, reference, data, result_pin):
     before = sha(checkpoint(reference, 12) / "checkpoint.json")
     reject("occupied", "File exists", out=reference)
     require(sha(checkpoint(reference, 12) / "checkpoint.json") == before, "overwrote previous record")
+    alias = bad / "source-alias"
+    alias.symlink_to(src / "optimiser_state", target_is_directory=True)
+    for name, parent in [("nested", src), ("aliased", alias), ("input", data)]:
+        reject(name, "read-only input", out=parent / "new")
+        require(not (parent / "new").exists(), "nested attempt modified its input")
+    dest = bad / "missing-parent" / "changed"
+    shutil.copytree(src, dest)
+    manifest = dest / "checkpoint.json"
+    doc = read(manifest)
+    doc["parent_sha256"] = None
+    manifest.write_text(encoded(doc))
+    reject("missing-parent", "invalid checkpoint lineage", source=dest, digest=sha(manifest))
+    for case in ("aliased-split", "train-membership"):
+        changed = bad / case / "prepared"
+        shutil.copytree(data, changed, ignore=shutil.ignore_patterns("split.json"))
+        if case == "aliased-split":
+            (changed / "split.json").symlink_to(data / "split.json")
+            reject(case, "regular prepared file", prepared=changed)
+        else:
+            split = read(data / "split.json")
+            split["train_workers_sha256"] = "0" * 64
+            write(changed / "split.json", split)
+            reject(case, "does not match", prepared=changed)
     for key in ("learning_rate_bits", "record", "batch_sha256"):
         dest = bad / ("cursor-" + key) / "changed"
         shutil.copytree(src, dest)
@@ -510,22 +538,50 @@ def negatives(root, reference, data, result_pin):
     else:
         raise ValueError("corrupt net passed retrieval")
 
-    denied = bad / "failed-engine"
-    copy = denied / "out"
-    shutil.copytree(reference, copy)
-    shutil.copyfile(reference.parent / "train.log", denied / "train.log")
-    checks = read(copy / "eval_check.json")
-    checks[0]["trainer_cp"] += 10000
-    (copy / "eval_check.json").write_text(json.dumps(checks))
-    try:
-        seal(copy, checkpoint(copy, 12), data, ENGINE, sha(terminal / "checkpoint.json"))
-    except ValueError as exc:
-        require(
-            "engine check failed" in str(exc) and not (denied / "result/result.json").exists(), str(exc)
-        )
-        cases.append("failed-engine")
-    else:
-        raise ValueError("wrong scores passed the engine")
+    for case, why in [
+        ("failed-engine", "engine check failed"),
+        ("changed-engine", "wrong engine build"),
+        ("changed-trainer", "wrong trainer build"),
+        ("terminal-momentum", "changed optimiser_state/momentum.bin"),
+        ("terminal-history", "changed history/4.bin"),
+        ("terminal-extra", "wrong terminal inventory"),
+        ("empty-log", "missing terminal commitment"),
+        ("invalid-validation", "incomplete validation history"),
+    ]:
+        denied = bad / case
+        copy = denied / "out"
+        cp = checkpoint(copy, 12)
+        shutil.copytree(terminal, cp)
+        for name in ("net.nnue", "eval_check.json", "validation.json", "val_losses.txt"):
+            shutil.copyfile(reference / name, copy / name)
+        shutil.copyfile(reference.parent / "train.log", denied / "train.log")
+        pins = builds.copy()
+        if case == "failed-engine":
+            checks = read(copy / "eval_check.json")
+            checks[0]["trainer_cp"] += 10000
+            (copy / "eval_check.json").write_text(json.dumps(checks))
+        elif case.startswith("changed-"):
+            pins[case.removeprefix("changed-")] = "0" * 64
+        elif case == "terminal-momentum":
+            (cp / PARTS[1]).write_bytes(b"truncated")
+        elif case == "terminal-history":
+            (cp / "history/4.bin").write_bytes(b"changed")
+        elif case == "terminal-extra":
+            (cp / "other").touch()
+        elif case == "empty-log":
+            (denied / "train.log").write_text("")
+        else:
+            validation = read(copy / "validation.json")
+            validation["val_positions"] = 0
+            (copy / "validation.json").write_text(json.dumps(validation))
+        try:
+            seal(copy, cp, data, ENGINE, sha(terminal / "checkpoint.json"), pins)
+        except ValueError as exc:
+            require(why in str(exc) and not (denied / "result/result.json").exists(), str(exc))
+            (denied / "rejection.log").write_text(str(exc) + "\n")
+            cases.append(case)
+        else:
+            raise ValueError(f"{case} passed result verification")
     return cases
 
 
