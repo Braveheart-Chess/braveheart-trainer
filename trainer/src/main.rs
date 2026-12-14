@@ -7,6 +7,8 @@
 //!                           [--batches-per-superbatch 6104] [--batch-size 16384] [--lr 0.001]
 //!                           [--lr-gamma 0.1] [--lr-step N] [--threads 4] [--out DIR]
 //!                           [--checkpoint-every 4] [--val-positions 4000000]
+//!                           [--campaign ID --attempt N [--stop-after N] [--resume DIR --resume-sha256 HEX]]
+//! braveheart-trainer finalize ... (the same training flags with a terminal checkpoint)
 //! braveheart-trainer validate --net FILE --data DIR --wdl λ [--positions 4000000] [--threads 4]
 //! ```
 //!
@@ -38,6 +40,10 @@
 //! `validate` scores any net file (bullet's `raw.bin`, or a quantised
 //! `net.nnue`) the same way after the fact.
 
+mod checkpoint;
+#[cfg(feature = "restore-test")]
+mod reference;
+
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
@@ -49,6 +55,8 @@ use sha2::{Digest, Sha256};
 /// Hidden neurons per perspective unless `--hidden` says otherwise. The
 /// engine must read that width (`nnue::WIDTHS` there).
 const DEFAULT_HIDDEN: usize = 128;
+/// Bullet's original default, explicit so it travels with the schedule.
+const INITIAL_SEED: u64 = 198273612;
 /// The widest net the scorer handles (its accumulators live on the stack).
 const MAX_HIDDEN: usize = 1024;
 
@@ -112,10 +120,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("prepare") => prepare(&args[1..]),
-        Some("train") => train(&args[1..]),
+        Some("train") => train(&args[1..], false),
+        Some("finalize") => train(&args[1..], true),
         Some("validate") => validate(&args[1..]),
         _ => Err(
-            "usage: braveheart-trainer prepare ... | train ... | validate ... (see the source's header)"
+            "usage: braveheart-trainer prepare ... | train ... | finalize ... | validate ... (see the source's header)"
                 .into(),
         ),
     };
@@ -485,7 +494,7 @@ fn prepare(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn train(args: &[String]) -> Result<(), String> {
+fn train(args: &[String], finalize: bool) -> Result<(), String> {
     use bullet_lib::{
         game::{
             inputs::{Chess768, ChessBucketsMirrored},
@@ -502,11 +511,47 @@ fn train(args: &[String]) -> Result<(), String> {
         },
         value::{ValueTrainerBuilder, loader},
     };
+    // A misspelled restore option must never silently start from scratch.
+    let mut seen = std::collections::BTreeSet::new();
+    for key in args.iter().step_by(2) {
+        if !matches!(
+            key.as_str(),
+            "--data"
+                | "--net-id"
+                | "--wdl"
+                | "--superbatches"
+                | "--scale"
+                | "--batches-per-superbatch"
+                | "--batch-size"
+                | "--lr"
+                | "--lr-gamma"
+                | "--lr-step"
+                | "--threads"
+                | "--out"
+                | "--checkpoint-every"
+                | "--val-positions"
+                | "--hidden"
+                | "--output-buckets"
+                | "--king-buckets"
+                | "--campaign"
+                | "--attempt"
+                | "--resume"
+                | "--resume-sha256"
+                | "--stop-after"
+                | "--backend"
+        ) || !seen.insert(key)
+        {
+            return Err(format!("unknown or duplicate training option {key}"));
+        }
+    }
     let f = flags(args)?;
     let data = PathBuf::from(get::<String>(&f, "data", None)?);
     let net_id: String = get(&f, "net-id", None)?;
     let wdl_value: f32 = get(&f, "wdl", None)?;
     let superbatches: usize = get(&f, "superbatches", None)?;
+    if superbatches == 0 || superbatches > usize::MAX / 9 {
+        return Err("invalid --superbatches".into());
+    }
     let scale: f32 = get(&f, "scale", Some(ENGINE_SCALE))?;
     let batches: usize = get(&f, "batches-per-superbatch", Some(6104))?;
     let batch_size: usize = get(&f, "batch-size", Some(16_384))?;
@@ -538,7 +583,7 @@ fn train(args: &[String]) -> Result<(), String> {
     if checkpoint_every == 0 {
         return Err("--checkpoint-every must be at least 1".into());
     }
-    if (scale - ENGINE_SCALE).abs() > f32::EPSILON {
+    if !scale.is_finite() || (scale - ENGINE_SCALE).abs() > f32::EPSILON {
         return Err(format!(
             "--scale {scale}: the engine multiplies the output by {ENGINE_SCALE}; train at that scale or change SCALE in the engine too"
         ));
@@ -575,9 +620,30 @@ fn train(args: &[String]) -> Result<(), String> {
         output_directory: out.as_str(),
         batch_queue_size: 64,
     };
-    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let mut campaign = checkpoint::Campaign::open(
+        &f,
+        &data,
+        &settings,
+        &schedule,
+        checkpoint::Shape {
+            hidden,
+            buckets,
+            kings: king_buckets,
+        },
+        val_positions,
+        finalize,
+    )
+    .map_err(|e| e.to_string())?;
+    if campaign.is_none() {
+        std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    }
     let loader = loader::DirectSequentialDataLoader::new(&[train_str.as_str()]);
-    let fens = std::fs::read_to_string(data.join("check.fens")).unwrap_or_default();
+    let fens = std::fs::read_to_string(data.join("check.fens"));
+    let fens = if campaign.is_some() {
+        fens.map_err(|e| e.to_string())?
+    } else {
+        fens.unwrap_or_default()
+    };
 
     // The engine's file format. bullet keeps a layer's weights column-major,
     // so a bucketed output layer's raw weights interleave the buckets (input
@@ -634,17 +700,28 @@ fn train(args: &[String]) -> Result<(), String> {
                 trainer.optimiser.set_params_for_weight("l0w", clip);
                 trainer.optimiser.set_params_for_weight("l0f", clip);
             }
-            trainer.run(&schedule, &settings, &loader);
-            fens.lines()
-                .filter(|l| !l.is_empty())
-                .map(|fen| trainer.eval(&format!("{fen} | 0 | 0.5")) * scale)
-                .collect::<Vec<f32>>()
+            if let Some(run) = &mut campaign {
+                match run
+                    .run(&mut trainer, &settings, &loader, &fens)
+                    .map_err(|e| e.to_string())?
+                {
+                    Some(scores) => scores,
+                    None => return Ok(()),
+                }
+            } else {
+                trainer.run(&schedule, &settings, &loader);
+                fens.lines()
+                    .filter(|l| !l.is_empty())
+                    .map(|fen| trainer.eval(&format!("{fen} | 0 | 0.5")) * scale)
+                    .collect::<Vec<f32>>()
+            }
         }};
     }
     let layout = ChessBucketsMirrored::new(KING_BUCKET_LAYOUT);
     let trainer_cps = match (buckets, king_buckets) {
         (1, 1) => run_and_evaluate!(
             ValueTrainerBuilder::default()
+                .seed(INITIAL_SEED)
                 .dual_perspective()
                 .optimiser(AdamW)
                 .inputs(Chess768)
@@ -660,6 +737,7 @@ fn train(args: &[String]) -> Result<(), String> {
         ),
         (_, 1) => run_and_evaluate!(
             ValueTrainerBuilder::default()
+                .seed(INITIAL_SEED)
                 .dual_perspective()
                 .optimiser(AdamW)
                 .inputs(Chess768)
@@ -676,6 +754,7 @@ fn train(args: &[String]) -> Result<(), String> {
         ),
         (1, _) => run_and_evaluate!(
             ValueTrainerBuilder::default()
+                .seed(INITIAL_SEED)
                 .dual_perspective()
                 .optimiser(AdamW)
                 .inputs(layout)
@@ -694,6 +773,7 @@ fn train(args: &[String]) -> Result<(), String> {
         ),
         _ => run_and_evaluate!(
             ValueTrainerBuilder::default()
+                .seed(INITIAL_SEED)
                 .dual_perspective()
                 .optimiser(AdamW)
                 .inputs(layout)
@@ -784,7 +864,12 @@ fn train(args: &[String]) -> Result<(), String> {
     println!("superbatch  train loss (sample)  val loss");
     loop {
         let dir = PathBuf::from(&out).join(format!("{net_id}-{sb}"));
-        let net = FloatNet::from_file(&dir.join("raw.bin"))?;
+        let raw = if campaign.is_some() && sb != superbatches {
+            ckpt.join(format!("history/{sb}.bin"))
+        } else {
+            dir.join("raw.bin")
+        };
+        let net = FloatNet::from_file(&raw)?;
         let t = net.loss(&train_sample, wdl_value, scale, threads);
         let v = net.loss(&val, wdl_value, scale, threads);
         println!("{sb:>10}  {t:>19.6}  {v:.6}");
@@ -792,7 +877,7 @@ fn train(args: &[String]) -> Result<(), String> {
         if sb == superbatches {
             break;
         }
-        sb = (sb + checkpoint_every).min(superbatches);
+        sb = sb.saturating_add(checkpoint_every).min(superbatches);
     }
     let best = points
         .iter()

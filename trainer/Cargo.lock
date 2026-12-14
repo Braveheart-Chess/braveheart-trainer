@@ -70,6 +70,7 @@ name = "braveheart-trainer"
 version = "0.1.0"
 dependencies = [
  "braveheart-search",
+ "bullet-trainer",
  "bullet_lib",
  "bulletformat",
  "flate2",
