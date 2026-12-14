@@ -11,14 +11,18 @@ publish = false
 [workspace]
 
 [features]
-# One GPU backend must be chosen at build time.
+# Choose one backend for GPU training.
 cuda = ["bullet_lib/cuda"]
 metal = ["bullet_lib/metal"]
+# Isolated CPU arithmetic for the synthetic restore check. No GPU kernels.
+restore-test = []
 
 [dependencies]
 # Pinned to a commit: the trainer's file format, quantization and schedule are
 # part of every net's provenance (recorded in training.json).
 bullet_lib = { git = "https://github.com/jw1912/bullet", rev = "da426a49b2a4b79a55a87031cd51c89bdf1ff030" }
+# Check the next batch with the same reader used by Bullet's training loop.
+bullet-trainer = { git = "https://github.com/jw1912/bullet", rev = "da426a49b2a4b79a55a87031cd51c89bdf1ff030" }
 # The text parser bullet's `convert --from text` uses, and its 32-byte record.
 bulletformat = "=1.8.0"
 flate2 = "1"
