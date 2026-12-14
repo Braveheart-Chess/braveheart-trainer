@@ -14,7 +14,7 @@
     "test:commitlint": "node --test \"tools/commitlint/*.test.mjs\" && bash scripts/test-commitlint.sh"
   },
   "devDependencies": {
-    "@commitlint/cli": "^21.2.4",
+    "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.2.3",
     "@terrastruct/d2": "0.1.33"
   },
