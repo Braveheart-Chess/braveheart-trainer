@@ -81,6 +81,9 @@ shards in S3 ──▶ prepare ──▶ train.data, val.data ──▶ train �
      (step 54), the same shape stretched. `--lr-step` overrides it.
    - **Checkpoints** every `--checkpoint-every` superbatches (and the last),
      each scored on held-out data after training (*Validation loss* below).
+     The opt-in [checkpoint and restore interface](restore.md#trainer-interface)
+     keeps complete optimizer state, earlier scoring weights and loss history.
+     The GPU workflow still uses its original path.
    - **Saves:** the quantized net as `net.nnue`, in the engine's format
      (`QA` 255, `QB` 64; bullet pads it to a multiple of 64 bytes, which the
      engine accepts).

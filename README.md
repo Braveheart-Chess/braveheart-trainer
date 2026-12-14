@@ -22,6 +22,10 @@ The engine is [Braveheart-Chess/braveheart](https://github.com/Braveheart-Chess/
 the positions come from [Braveheart-Chess/braveheart-selfplay](https://github.com/Braveheart-Chess/braveheart-selfplay).
 The engine adopts a net by an ordinary pull request, measured by its own SPRT.
 
+The [offline restore check](docs/restore.md) compares a clean continuation
+with an uninterrupted control using synthetic positions and the pinned engine.
+It needs no GPU, cloud credentials or self-play data.
+
 ## Moved from the engine repository
 
 These files moved here from `Braveheart-Chess/braveheart` at
@@ -54,7 +58,7 @@ Two Cargo workspaces, so bullet's GPU backends never reach nnue-eval's build:
 | Path | What it is |
 |:--|:--|
 | `crates/nnue-eval/` | The engine's static evaluation of positions with a net, checked against the trainer's (root workspace, `Cargo.lock`) |
-| `trainer/` | The bullet trainer: `prepare`, `train` and `validate` (its own workspace and `trainer/Cargo.lock`) |
+| `trainer/` | The bullet trainer with `prepare`, `train`, `finalize` and `validate` (its own workspace and `trainer/Cargo.lock`) |
 | `ci/` | The task scripts the workflows run |
 | `docs/` | The pipeline, the ledger and the architecture snapshots |
 | `tools/nnue-diagrams/` | The architecture snapshots' generator and check |
