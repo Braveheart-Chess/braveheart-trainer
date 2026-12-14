@@ -25,6 +25,8 @@ The engine adopts a net by an ordinary pull request, measured by its own SPRT.
 The [offline restore check](docs/restore.md) compares a clean continuation
 with an uninterrupted control using synthetic positions and the pinned engine.
 It needs no GPU, cloud credentials or self-play data.
+The [managed workload rehearsal](docs/managed-workload.md) passes the same
+synthetic fixture through a local JAWS guard and independent model inspector.
 
 ## Moved from the engine repository
 

@@ -80,7 +80,7 @@ def verify(folder, expected):
     return record
 
 
-def seal(out, terminal, data, engine, expected, builds):
+def seal(out, terminal, data, engine, expected, builds, *, managed=None):
     """Verify the closed seven-file inventory before committing result.json."""
     require(sha(terminal / "checkpoint.json") == expected, "wrong terminal checkpoint")
     checkpoint = read(terminal / "checkpoint.json")
@@ -185,6 +185,7 @@ def seal(out, terminal, data, engine, expected, builds):
         folder / "training.json",
         dict(
             schema="braveheart-offline-training/1",
+            **({"managed": managed} if managed is not None else {}),
             net_id=binding["net_id"],
             net_sha256=sha(folder / "net.nnue"),
             binding=binding,

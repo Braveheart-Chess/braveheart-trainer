@@ -169,6 +169,18 @@ impl Reference {
                         "loss_bits":loss.to_bits(),"state_sha256":parts,
                     })
                 )?;
+                // Only the synthetic CPU backend participates in this handshake.
+                // Freeze at the first update after a save until the launcher has
+                // received the guard's acknowledgement. EOF is never permission.
+                if batch == 0 && sb == 9 && std::env::var_os("BRAVEHEART_TRANSFER_ACK").is_some() {
+                    println!("awaiting guard at superbatch 9");
+                    std::io::stdout().flush()?;
+                    let mut reply = String::new();
+                    std::io::stdin().read_line(&mut reply)?;
+                    if reply != "committed\n" {
+                        return Err("missing guard acknowledgement".into());
+                    }
+                }
                 sum += loss;
                 count += 1;
                 if batch.is_multiple_of(32) || batch + 1 == steps.batches_per_superbatch {
