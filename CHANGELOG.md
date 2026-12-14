@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.4.0...v0.5.0) (2026-12-14)
+
+
+### Features
+
+* **trainer:** connect the synthetic restore workload to the jaws guard and inspector ([#42](https://github.com/Braveheart-Chess/braveheart-trainer/issues/42)) ([adb305f](https://github.com/Braveheart-Chess/braveheart-trainer/commit/adb305f56c88d18438a4fc5296db9d8777887290))
+
 ## [0.4.0](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.3.2...v0.4.0) (2026-12-14)
 
 
