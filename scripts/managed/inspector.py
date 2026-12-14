@@ -9,6 +9,12 @@ from restore_result import read, require, sha, verify
 from workload import CONFIG, FORMAT, MODEL, NET, RESULT, STATE, checked_files, digest, reference
 
 
+def reproduce(package, dest, campaign, source=None):
+    subprocess.run(package.command(package.data, dest, campaign, source), check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+    return dest
+
+
 def inspect(package, request, dest):
     """Use only the pinned binaries and fixed paths. The Trainer validates the campaign label."""
     require(request["Project"] == "rook" and request["Image"] == "sha256:" + sha(package.root / "binding.json"),
@@ -20,9 +26,13 @@ def inspect(package, request, dest):
         doc = read(source / "checkpoint.json")
         require(doc["attempt"] == 1 and doc["completed_superbatch"] == 8, "wrong checkpoint")
         campaign = doc["binding"]["campaign"]
-        output = dest / "resumed"
-        subprocess.run(package.command(package.data, output, campaign, source), check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        # The first update alone cannot detect a replaced parent or scoring
+        # history. Recreate the full checkpoint from the independent fixture.
+        control = reproduce(package, dest / "reference", campaign)
+        expected = control / (NET + "-8")
+        for name in STATE.values():
+            require(sha(source / name) == sha(expected / name), "checkpoint mismatch")
+        output = reproduce(package, dest / "resumed", campaign, source)
         return dict(Next=9, Reference=reference(output, 0))
 
     require(request["Kind"] == "model" and request["Format"] == MODEL and request["Config"] == CONFIG,
@@ -41,18 +51,14 @@ def inspect(package, request, dest):
             "wrong build")
     # Reconstruct the expected fixture independently. Never trust submitted
     # test positions, claimed losses or the trainer's compatibility flag.
-    out = dest / "reference"
-    subprocess.run(package.command(package.data, out, binding["campaign"]), check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+    campaign = binding["campaign"]
+    out = reproduce(package, dest / "reference", campaign)
+    if context["Ordinal"] == 2:
+        out = reproduce(package, dest / "resumed", campaign, out / (NET + "-8"))
     terminal = out / (NET + "-12")
     expected = read(terminal / "checkpoint.json")
     require(expected["binding"] == binding, "binding mismatch")
-    # The Trainer serializes ordered JSON keys with Rust float formatting.
-    # Only the attempt number changes between these two fixture paths.
-    raw = (terminal / "checkpoint.json").read_bytes()
-    require(raw.count(b'"attempt": 1') == 1, "wrong checkpoint serialization")
-    actual = raw.replace(b'"attempt": 1', b'"attempt": ' + str(context["Ordinal"]).encode(), 1)
-    require(digest(actual) == "sha256:" + record["checkpoint_sha256"], "wrong terminal checkpoint")
+    require(sha(terminal / "checkpoint.json") == record["checkpoint_sha256"], "wrong terminal checkpoint")
     for name in ("net.nnue", "eval_check.json", "val_losses.txt"):
         require(sha(out / name) == sha(result / name), "model mismatch")
     require(sha(terminal / "log.txt") == sha(result / "losses.txt"), "loss mismatch")

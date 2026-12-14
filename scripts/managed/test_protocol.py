@@ -23,13 +23,20 @@ class Protocol(unittest.TestCase):
         inputs = json.loads((root / "inputs.json").read_bytes())
         roles = STATE if restored else RESULT
         parts = {name:(src / name).read_bytes() for name in roles.values()}
-        if fault in ("incompatible", "forged-history", "wrong-build"):
+        if fault == "foreign-parent":
+            manifest = json.loads(parts["checkpoint.json"])
+            parent = manifest["parent_sha256"].encode()
+            self.assertEqual(len(parent), 64)
+            parts["checkpoint.json"] = parts["checkpoint.json"].replace(parent, b"0" * 64, 1)
+        if fault in ("incompatible", "forged-history", "wrong-build", "wrong-terminal"):
             # Repair every producer-controlled hash. Only the independent
             # comparison with the pinned format and reference can catch this.
             record = json.loads(parts["training.json"])
             if fault == "incompatible":
                 parts["net.nnue"] = parts["net.nnue"][:-128]
                 record["net_sha256"] = hashlib.sha256(parts["net.nnue"]).hexdigest()
+            elif fault == "wrong-terminal":
+                record["checkpoint_sha256"] = "0" * 64
             elif fault == "wrong-build":
                 record["binding"]["trainer_sha256"] = "f" * 64
             else:
@@ -89,12 +96,12 @@ class Protocol(unittest.TestCase):
         print("absent guard halted before the next update")
 
     def test_restore(self):
-        for case in (None,"absent","escape","duplicate"):
+        for case in (None,"absent","foreign-parent","escape","duplicate"):
             with self.subTest(case=case):
                 self.check_report("restore",case)
 
     def test_model(self):
-        for case in (None,"incompatible","forged-history","wrong-build","plan","escape","duplicate"):
+        for case in (None,"incompatible","forged-history","wrong-build","wrong-terminal","plan","escape","duplicate"):
             with self.subTest(case=case):
                 self.check_report("model",case)
 

@@ -70,6 +70,6 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("directory", type=Path)
     cli.add_argument("worker", type=Path)
-    cli.add_argument("--bin-dir", type=Path, default=ROOT / "target/managed/debug")
+    cli.add_argument("--bin-dir", type=Path, default=ROOT / "target/managed/release")
     args = cli.parse_args()
     build(args.directory.resolve(), args.worker, args.bin_dir)
