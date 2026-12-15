@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.5.0...v0.5.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **deps:** replace yanked serde pins with 1.0.230 in both workspaces ([#49](https://github.com/Braveheart-Chess/braveheart-trainer/issues/49)) ([a850d78](https://github.com/Braveheart-Chess/braveheart-trainer/commit/a850d78d27c0061a16081a6a1d41bc6cb9b95b70))
+
 ## [0.5.0](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.4.0...v0.5.0) (2026-12-14)
 
 
