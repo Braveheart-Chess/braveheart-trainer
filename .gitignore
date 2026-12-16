@@ -3,4 +3,7 @@ trainer/target/
 node_modules/
 __pycache__/
 .jaws/
+!/.jaws/
+/.jaws/*
+!/.jaws/project.hcl
 .engine/

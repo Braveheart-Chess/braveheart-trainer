@@ -10,7 +10,7 @@ Keep the change only if the managed CPU rehearsal preserves the original next ba
 
 Keep the same GPU class, trainer, optimizer and NNUE format. The existing manual workflow remains usable. Under managed execution the host may disappear while writing a checkpoint. A replacement starts with a clean disk. JAWS must know exactly which state it can safely supply and which result an independent process can verify.
 
-The project supplies [two jobs](../scripts/managed/device.hcl) and [one fixed experiment](../scripts/managed/experiment.json). The owner enrolls the code revision, immutable image, schema, allowed profiles, verifier and budgets. A user requests qualification or training through the JAWS CLI. Each needs its own human decision. No user Go program, arbitrary shell command, storage key or cloud credential is part of this interface. This example targets Contract 0.22.0 and requires a matching owner declaration. It does not enroll the repository.
+The project supplies [a private image repository and three jobs](../.jaws/project.hcl) and [one fixed experiment](../experiments/restore-small.json). The owner enrolls the code revision, immutable image, schema, allowed profiles, verifier and budgets. The [publish job](image-publication.md) only pushes an image. A user requests qualification or training through the JAWS CLI. Each needs its own human decision. No user Go program, arbitrary shell command, storage key or cloud credential is part of this interface. This example targets Contract 0.22.0 and requires a matching owner declaration. It does not enroll the repository.
 
 ## Boundaries
 
@@ -81,3 +81,15 @@ The first review pass (`integration.5ZYI07pp`) completed all seven attempts, but
 After the fix, runs `integration.1uwtzkOt` and `integration.z5luVcwf` passed the full audit. Each had four completed admissions, seven attempts and no pending events or held slots. Both recovered trajectories matched the control over 36 updates, with model versions v94, v156 and v217 matching the net digest above. The two ARM64 checker builds were identical. A fresh reviewer build (`portable.AanSsYY4`) produced identical runtime programs, descriptor, reference and native checker, and passed all 11 test groups.
 
 The original checker accepted conflicting candidate flags, a changed scorer difference and an extra terminal log event. Its binder accepted a relabelled CPU descriptor. Each regression case now fails closed. The optional numeric comparison now protects tiny Adam moments with a relative bound. All of these measurements used the exact CPU setting. CUDA and live deadlines remain unverified.
+
+### Publication integration decision
+
+Repeat the synthetic CPU control with the same engine, data, initialization and schedule. Vary only the project declaration, experiment location and image handoff. Require all 36 updates, the same model digest, both non-dispatchable previews and a negative release test on the rehearsal package. No GPU experiment or candidate promotion.
+
+The publication review on 2026-12-15 used the v0.6.0 source plus the proposed image job. The Darwin ARM64 run `portable.CMfxVBQz` passed the 11 protocol groups. The separate race integration `integration.8WVJ5n0L` used a simulated two-market site with the new project declaration. Qualification, Spot recovery, reviewed On-Demand recovery and uninterrupted training completed across seven attempts. The recovered updates and all three downloads matched the same 36-update CPU control and net SHA-256 above. The image publication tests used an inert OCI archive, with the CPU package explicitly ineligible for CUDA release. No real registry, GPU, research data or paid resources were used.
+
+### Publication review decision
+
+Repeat the publication integration control above after tightening archive verification and the two-tag handoff. Hold the selected engine, CPU fixture, schedule, settings and seeds fixed. Keep the change only if the same 36 updates and model survive both recovery cases, altered image payloads and conflicting tags are rejected, and both previews remain blocked. The archive tests use inert local files. No GPU experiment or promotion.
+
+The second publication review used the v0.6.0 source plus the image changes on the same Darwin ARM64 host. Run `portable.9COgBJJZ` passed all 11 protocol groups. Run `integration.uGKcp0or` under the race detector completed four admissions across seven attempts with 62 events. Each 24-update prefix and 12-update continuation matched the uninterrupted control. The three 37-part downloads matched the net SHA-256 above. The local archive tests refused a changed trainer even after the image hashes were recomputed. The private registry simulation rejected a conflicting commit alias before writing the version. These tests grant no CUDA eligibility.

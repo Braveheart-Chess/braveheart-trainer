@@ -114,9 +114,9 @@ def describe(dest, rehearsal, create=False):
             "changed fixture")
     require(read(work / "fixture.json")["data"] == {name: sha(root / "fixture" / name) for name in DATA.values()},
             "changed fixture data")
-    require(sha(root / "experiment.json") == sha(HERE / "experiment.json") and read(root / "experiment.json") == CONFIG,
+    require(sha(root / "experiment.json") == sha(ROOT / "experiments/restore-small.json") and read(root / "experiment.json") == CONFIG,
             "experiment drift")
-    require(sha(dest / "project.hcl") == sha(HERE / "device.hcl"), "changed project")
+    require(sha(dest / "project.hcl") == sha(ROOT / ".jaws/project.hcl"), "changed project")
     scripts, entries = programs(pins, rehearsal)
     for name, body in scripts.items():
         path = root / "bin" / name
@@ -146,7 +146,7 @@ def stage(args):
     source = args.bin_dir.resolve()
     mode = "cpu-reference" if args.rehearsal else "cuda"
     require(backend(source / "braveheart-trainer") == mode, "incorrect trainer backend")
-    shutil.copyfile(HERE / "device.hcl", dest / "project.hcl")
+    shutil.copyfile(ROOT / ".jaws/project.hcl", dest / "project.hcl")
     work = dest / "oracle"
     work.mkdir()
     fixture(cpu, work)
@@ -155,7 +155,7 @@ def stage(args):
     (root / "fixtures").mkdir()
     shutil.copytree(work / "fixture", root / "fixture")
     shutil.copyfile(work / "fixture.json", root / "fixtures/restore-small.json")
-    shutil.copyfile(HERE / "experiment.json", root / "experiment.json")
+    shutil.copyfile(ROOT / "experiments/restore-small.json", root / "experiment.json")
     for name in PROGRAMS:
         shutil.copyfile(source / name, root / name)
         (root / name).chmod(0o555)
