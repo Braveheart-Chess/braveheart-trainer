@@ -50,12 +50,12 @@ def pin():
     return pins[0]
 
 
-def verify(folder, expected):
+def verify(folder, expected, *, runtime=None):
     require(folder.is_dir() and not folder.is_symlink(), "unsafe result directory")
     require(sha(folder / "result.json") == expected, "result digest changed")
     result = read(folder / "result.json")
     require(
-        result["schema"] == "braveheart-offline-result/1"
+        result["schema"] == ("braveheart-managed-result/1" if runtime else "braveheart-offline-result/1")
         and result["candidate"] is False
         and set(result["files"]) == NAMES
         and {p.name for p in folder.iterdir()} == NAMES | {"result.json"},
@@ -69,9 +69,9 @@ def verify(folder, expected):
         )
     record = read(folder / "training.json")
     require(
-        record["schema"] == "braveheart-offline-training/1"
+        record["schema"] == ("braveheart-managed-training/1" if runtime else "braveheart-offline-training/1")
         and record["check_passed"] is True
-        and record["engine_pin"] == pin()
+        and record["engine_pin"] == (runtime["engine"] if runtime else pin())
         and record["engine_pin"][1] == record["binding"]["engine_rev"]
         and record["net_id"] == record["binding"]["net_id"]
         and record["net_sha256"] == sha(folder / "net.nnue"),
@@ -80,7 +80,7 @@ def verify(folder, expected):
     return record
 
 
-def seal(out, terminal, data, engine, expected, builds, *, managed=None):
+def seal(out, terminal, data, engine, expected, builds, *, managed=None, runtime=None):
     """Verify the closed seven-file inventory before committing result.json."""
     require(sha(terminal / "checkpoint.json") == expected, "wrong terminal checkpoint")
     checkpoint = read(terminal / "checkpoint.json")
@@ -90,8 +90,8 @@ def seal(out, terminal, data, engine, expected, builds, *, managed=None):
         checkpoint["schema"] == "braveheart-checkpoint/1"
         and checkpoint["next"] is None
         and checkpoint["completed_superbatch"] == end
-        and binding["backend"] == "cpu-reference",
-        "expected terminal reference checkpoint",
+        and binding["backend"] == (runtime["backend"] if runtime else "cpu-reference"),
+        "expected terminal checkpoint",
     )
     require(binding["trainer_sha256"] == builds["trainer"], "wrong trainer build")
     require(sha(engine) == builds["engine"], "wrong engine build")
@@ -159,7 +159,7 @@ def seal(out, terminal, data, engine, expected, builds, *, managed=None):
 
     # Use the actual pinned checker for every completed fixture, including
     # finalization-only recovery. Never promote a skipped or failed check.
-    version = pin()
+    version = runtime["engine"] if runtime else pin()
     require(version[1] == binding["engine_rev"], "changed engine revision")
     folder = out.parent / "result"
     folder.mkdir()
@@ -184,7 +184,7 @@ def seal(out, terminal, data, engine, expected, builds, *, managed=None):
     write(
         folder / "training.json",
         dict(
-            schema="braveheart-offline-training/1",
+            schema="braveheart-managed-training/1" if runtime else "braveheart-offline-training/1",
             **({"managed": managed} if managed is not None else {}),
             net_id=binding["net_id"],
             net_sha256=sha(folder / "net.nnue"),
@@ -203,7 +203,7 @@ def seal(out, terminal, data, engine, expected, builds, *, managed=None):
     }
     # Content digests are local version identities. A provider version ID
     # requires a real storage adapter and cannot be inferred from these files.
-    write(folder / ".pending", dict(schema="braveheart-offline-result/1", candidate=False, files=files))
+    write(folder / ".pending", dict(schema="braveheart-managed-result/1" if runtime else "braveheart-offline-result/1", candidate=False, files=files))
     for path in folder.iterdir():
         with path.open("rb") as handle:
             os.fsync(handle.fileno())
@@ -214,4 +214,4 @@ def seal(out, terminal, data, engine, expected, builds, *, managed=None):
     finally:
         os.close(directory)
     digest = sha(folder / "result.json")
-    return digest, verify(folder, digest)
+    return digest, verify(folder, digest, runtime=runtime)

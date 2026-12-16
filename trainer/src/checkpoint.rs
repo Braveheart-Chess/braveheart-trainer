@@ -312,6 +312,39 @@ fn separate_output(root: &Path, input: &Path) -> Result<()> {
     Ok(())
 }
 
+// A single-batch call retains the absolute superbatch for StepLR and WDL.
+// Rebase its reader to the original three-batch schedule. No sample is replayed.
+#[derive(Clone)]
+struct Segment {
+    loader: DirectSequentialDataLoader,
+    batch: Option<usize>,
+}
+
+impl DataReader<ChessBoard> for Segment {
+    fn read_chunks<F: FnMut(&[ChessBoard]) -> bool>(&self, skip: usize, f: F) {
+        let offset = match self.batch {
+            None => skip,
+            Some(index) => {
+                assert_eq!(skip, 8 * 8);
+                (8 * 3 + index) * 8
+            }
+        };
+        self.loader.read_chunks(offset, f);
+    }
+}
+
+fn handoff() -> Result<()> {
+    // GPU progress output may end with a carriage return. Frame the marker.
+    println!("\nmanaged update ready superbatch=9 batch=0");
+    std::io::stdout().flush()?;
+    let mut reply = String::new();
+    std::io::stdin().read_line(&mut reply)?;
+    if reply != "committed\n" {
+        return Err("missing managed acknowledgement".into());
+    }
+    Ok(())
+}
+
 pub struct Campaign {
     root: PathBuf,
     completed: usize,
@@ -706,26 +739,103 @@ impl Campaign {
         } else {
             None
         };
-        // Only bound a call to run. Never recompute StepLR for the remaining
-        // work. Bullet applies the absolute start offset in the data reader.
+        let managed = std::env::var_os("BRAVEHEART_MANAGED_BACKEND");
+        if let Some(expected) = managed.as_ref() {
+            let steps = self.schedule.steps;
+            if expected.to_str() != self.binding["backend"].as_str()
+                || !matches!(expected.to_str(), Some("cuda" | "cpu-reference"))
+                || self.schedule.save_rate != 4
+                || self.stop != 12
+                || steps.end_superbatch != 12
+                || steps.batches_per_superbatch != 3
+                || steps.batch_size != 8
+                || !matches!(self.completed, 0 | 8)
+                || std::env::var_os("BRAVEHEART_TRANSFER_ACK").is_some()
+            {
+                return Err("unsupported managed backend or schedule".into());
+            }
+        }
+        // Keep optimizer state live across the handoff. Both the uninterrupted
+        // reference and a fresh restore execute the exact same first update.
         while self.completed < self.stop {
             let mut part = self.schedule.clone();
-            let sb = (self.completed.saturating_add(part.save_rate)).min(self.stop);
             part.steps.start_superbatch = self.completed + 1;
+            let sb = (self.completed.saturating_add(part.save_rate)).min(self.stop);
             part.steps.end_superbatch = sb;
             let dir = scratch.join(self.folder(sb));
-            let local = LocalSettings {
-                output_directory: scratch.to_str().ok_or("invalid output path")?,
-                ..*settings
-            };
-            #[cfg(feature = "restore-test")]
-            if let Some(cpu) = reference.as_mut() {
-                cpu.advance(&part, loader, &dir, &mut trainer.optimiser)?;
-                trainer.save_to_checkpoint(&as_str(&dir));
-                self.commit(&dir, sb)?;
-                continue;
+            let mut execute =
+                |schedule: &Schedule, base: &Path, batch: Option<usize>| -> Result<()> {
+                    let local = LocalSettings {
+                        output_directory: base.to_str().ok_or("invalid output path")?,
+                        ..*settings
+                    };
+                    let segment = Segment {
+                        loader: loader.clone(),
+                        batch,
+                    };
+                    if batch == Some(0) {
+                        // Check the actual rebased reader on both attempts,
+                        // before consuming a single gradient from it.
+                        let bytes = fs::read(self.current().join("checkpoint.json"))?;
+                        let state: Value = serde_json::from_slice(&bytes)?;
+                        check_reader(
+                            &segment,
+                            schedule.steps.start_batch() * schedule.steps.batch_size,
+                            schedule.steps.batch_size,
+                            &state["next"]["batch_sha256"],
+                        )?;
+                    }
+                    #[cfg(feature = "restore-test")]
+                    if let Some(cpu) = reference.as_mut() {
+                        let path = base.join(self.folder(schedule.steps.end_superbatch));
+                        cpu.advance(
+                            schedule,
+                            &segment,
+                            batch.unwrap_or(0),
+                            &path,
+                            &mut trainer.optimiser,
+                        )?;
+                        trainer.save_to_checkpoint(&as_str(&path));
+                        return Ok(());
+                    }
+                    trainer.run(schedule, &local, &segment);
+                    Ok(())
+                };
+            if managed.is_some() && self.completed == 8 {
+                let mut single = part.clone();
+                single.steps.end_superbatch = 9;
+                single.steps.batches_per_superbatch = 1;
+                let mut loss = [0f32; 3];
+                for (batch, value) in loss.iter_mut().enumerate() {
+                    let base = scratch.join(format!("batch-{batch}"));
+                    fs::create_dir(&base)?;
+                    execute(&single, &base, Some(batch))?;
+                    let path = base.join(self.folder(9));
+                    let log = fs::read_to_string(path.join("log.txt"))?;
+                    *value = log
+                        .strip_prefix("9,0,")
+                        .ok_or("missing first update loss")?
+                        .trim_end()
+                        .parse()?;
+                    if !value.is_finite() {
+                        return Err("invalid update loss".into());
+                    }
+                    if batch == 0 {
+                        self.shape.validate(&path)?;
+                        fs::rename(path, self.root.join("next"))?;
+                        handoff()?;
+                    }
+                }
+                part.steps.start_superbatch = 10;
+                execute(&part, &scratch, None)?;
+                let tail = fs::read_to_string(dir.join("log.txt"))?;
+                fs::write(
+                    dir.join("log.txt"),
+                    format!("9,0,{}\n9,2,{}\n{tail}", loss[0], (loss[1] + loss[2]) / 2.0),
+                )?;
+            } else {
+                execute(&part, &scratch, None)?;
             }
-            trainer.run(&part, &local, loader);
             self.commit(&dir, sb)?;
         }
         if self.completed < self.schedule.steps.end_superbatch {

@@ -12,6 +12,10 @@
 > up (engine #277, merged 2026-11-18). The first run from this repository is
 > that day's GPU smoke test ([audit log](#audit-log), 2026-11-18).
 
+The [managed GPU integration record](managed-gpu.md#offline-record-2026-12-15) tracks
+the synthetic CPU fixture `managed-restore`, including the failed restore and
+interrupted attempts. It has no research rating or production bucket entry.
+
 The ledger of every net trained, kept or not: what it was trained on and
 how, what it measured, and how it played. It's the record for deciding what
 to try next, so it keeps the failures too. The positions and labels each net

@@ -53,7 +53,7 @@ def checked_files(root, entries, roles, prefix, dest):
         require("sha256:" + sha(src) == entry["SHA256"] and src.stat().st_size == entry["Bytes"],
                 "part mismatch")
         dst = dest / roles[role]
-        dst.parent.mkdir(exist_ok=True)
+        dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
         require("sha256:" + sha(dst) == entry["SHA256"], "staged part changed")
 
