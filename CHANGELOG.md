@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.5.1...v0.6.0) (2026-12-16)
+
+
+### Features
+
+* **trainer:** add managed GPU checkpoint handoff and independent NNUE inspection ([#51](https://github.com/Braveheart-Chess/braveheart-trainer/issues/51)) ([41eb5a4](https://github.com/Braveheart-Chess/braveheart-trainer/commit/41eb5a42673a85ea7e75e78c12da1f4bbe6f8238))
+
 ## [0.5.1](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.5.0...v0.5.1) (2026-12-15)
 
 
