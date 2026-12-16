@@ -11,7 +11,6 @@ use bullet_lib::{
         ExecutionContext,
         optimiser::{AdamWOptimiser, AdamWParams, Optimiser},
     },
-    value::loader::DirectSequentialDataLoader,
 };
 use bullet_trainer::reader::DataReader;
 use bulletformat::{BulletFormat, ChessBoard};
@@ -137,7 +136,8 @@ impl Reference {
     pub fn advance(
         &mut self,
         schedule: &Schedule,
-        loader: &DirectSequentialDataLoader,
+        loader: &impl DataReader<ChessBoard>,
+        batch_offset: usize,
         dir: &Path,
         optimiser: &mut Optimiser<ExecutionContext, AdamWOptimiser>,
     ) -> Result<()> {
@@ -164,7 +164,7 @@ impl Reference {
                     self.updates,
                     "{}",
                     json!({
-                        "superbatch":sb,"batch":batch,"learning_rate_bits":lr.to_bits(),
+                        "superbatch":sb,"batch":batch + batch_offset,"learning_rate_bits":lr.to_bits(),
                         "batch_sha256":hex(&Sha256::digest(ChessBoard::as_bytes_slice(&data))),
                         "loss_bits":loss.to_bits(),"state_sha256":parts,
                     })

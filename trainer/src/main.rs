@@ -119,6 +119,17 @@ const RECORD: usize = std::mem::size_of::<ChessBoard>();
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some("managed-backend") if args.len() == 1 => {
+            let backend = if cfg!(feature = "cuda") {
+                "cuda"
+            } else if cfg!(feature = "restore-test") && !cfg!(feature = "metal") {
+                "cpu-reference"
+            } else {
+                "unsupported"
+            };
+            println!("{backend}");
+            Ok(())
+        }
         Some("prepare") => prepare(&args[1..]),
         Some("train") => train(&args[1..], false),
         Some("finalize") => train(&args[1..], true),

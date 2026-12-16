@@ -1,0 +1,12 @@
+# Use a reviewed Linux amd64 CUDA runtime digest with Python >= 3.10,
+# CUDA libraries in the loader cache and an empty, writable /work.
+ARG CUDA_RUNTIME
+FROM ${CUDA_RUNTIME}
+COPY --chown=0:0 runtime/ /opt/braveheart/
+WORKDIR /work
+USER 65532:65532
+RUN test -w . && test ! -e /opt/braveheart/rehearsal.json \
+    && /usr/bin/python3 -I -c 'import pathlib,sys; sys.exit(sys.version_info < (3,10) or any(pathlib.Path(".").iterdir()))' \
+    && test "$(/opt/braveheart/braveheart-trainer managed-backend)" = cuda
+ENTRYPOINT ["/opt/braveheart/bin/start"]
+CMD []
