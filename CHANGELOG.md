@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.6.0...v0.7.0) (2026-12-16)
+
+
+### Features
+
+* **gpu:** prepare private image publication for managed training ([#53](https://github.com/Braveheart-Chess/braveheart-trainer/issues/53)) ([97ec723](https://github.com/Braveheart-Chess/braveheart-trainer/commit/97ec723279b10ace85ba303084fe920eddb8ffd6))
+
 ## [0.6.0](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.5.1...v0.6.0) (2026-12-16)
 
 
