@@ -1,0 +1,128 @@
+# Inactive until adopted by the owner. Keep the archive on private storage.
+name: Publish managed training image
+on:
+  release:
+    types: [published]
+permissions: {}
+concurrency:
+  group: trainer-image-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'Braveheart-Chess/braveheart-trainer' && !github.event.release.prerelease && !github.event.release.draft
+    runs-on: [self-hosted, linux, x64, trainer-builder]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      attempt: ${{ steps.bundle.outputs.attempt }}
+      image: ${{ steps.bundle.outputs.digest }}
+      archive: ${{ steps.bundle.outputs.archive }}
+      record: ${{ steps.bundle.outputs.record }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: bundle
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          CUDA_RUNTIME: ${{ vars.CUDA_RUNTIME }}
+          TRANSFER_SHA256: ${{ vars.TRANSFER_SHA256 }}
+          CUDA_BASE_DIR: /opt/jaws/cuda-base
+          TRANSFER: /opt/jaws/jaws-gpu-transfer
+        run: |
+          set -euo pipefail
+          bundle="/private-builds/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bash ci/build-managed-image.sh "$bundle"
+          {
+            echo "attempt=$GITHUB_RUN_ATTEMPT"
+            jq -er '"digest=" + .digest, "archive=" + .archive_sha256' "$bundle/record.json"
+            echo "record=$(sha256sum "$bundle/record.json" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: build
+    environment: publish
+    runs-on: [self-hosted, linux, x64, trainer-publisher]
+    timeout-minutes: 45
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify private handoff
+        env:
+          CUDA_RUNTIME: ${{ vars.CUDA_RUNTIME }}
+          TRANSFER_SHA256: ${{ vars.TRANSFER_SHA256 }}
+          ATTEMPT: ${{ needs.build.outputs.attempt }}
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+          RECORD: ${{ needs.build.outputs.record }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          [[ "$ARCHIVE" =~ ^[0-9a-f]{64}$ && "$RECORD" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 1
+          export BUNDLE="/private-builds/$GITHUB_RUN_ID-$ATTEMPT"
+          test ! -L "$BUNDLE"
+          test -f "$BUNDLE/image.oci.tar" && test ! -L "$BUNDLE/image.oci.tar" || exit 1
+          python3 -I - <<'PY'
+          import hashlib, json, os, pathlib, re
+          env = os.environ
+          def check(valid):
+              if not valid:
+                  raise SystemExit("Private build evidence did not match the protected release.")
+          def distinct(pairs):
+              check(len(pairs) == len(dict(pairs)))
+              return dict(pairs)
+          def read(filename, checksum):
+              path = pathlib.Path(env["BUNDLE"]) / filename
+              check(path.is_file() and not path.is_symlink() and path.stat().st_size < 1048576)
+              raw = path.read_bytes()
+              check(hashlib.sha256(raw).hexdigest() == checksum)
+              return json.loads(raw, object_pairs_hook=distinct)
+          record = read("record.json", env["RECORD"])
+          fixed = dict(format="braveheart-image-build/1", project="braveheart-trainer",
+                       platform="linux/amd64", tag=env["TAG"], revision=env["GITHUB_SHA"],
+                       archive_sha256=env["ARCHIVE"], digest=env["IMAGE"], base=env["CUDA_RUNTIME"],
+                       transfer_sha256=env["TRANSFER_SHA256"])
+          check(record.keys() == fixed.keys() | {"descriptor_sha256", "engine", "locks", "config", "containerfile_sha256"})
+          check(all(record[key] == value for key, value in fixed.items()))
+          check(re.fullmatch(r"[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}", record["base"]))
+          check(re.fullmatch(r"sha256:[a-f0-9]{64}", record["config"]))
+          check(record["locks"].keys() == {"Cargo.lock", "trainer/Cargo.lock"})
+          for value in [record["containerfile_sha256"], record["transfer_sha256"], *record["locks"].values()]:
+              check(re.fullmatch("[0-9a-f]{64}", value))
+          desc = read("stage/descriptor.json", record["descriptor_sha256"])
+          check(desc["backend"] == desc["runtime"]["backend"] == "cuda" and desc["project"] == record["project"])
+          check(desc["locks"] == record["locks"] and desc["runtime"]["engine"] == record["engine"])
+          check(desc["runtime"]["files"]["jaws-gpu-transfer"] == record["transfer_sha256"])
+          PY
+      - name: Publish the version and commit tags
+        id: version
+        uses: Jaws-Platform/core/.github/actions/publish-image@7d8181fda34a4834979cabfac3afdf40fc65e312 # v0.41.0
+        with:
+          mode: artifact
+          binding: ${{ vars.JAWS_IMAGE_BINDING }}
+          project: braveheart-trainer
+          job: publish
+          resource: braveheart-trainer
+          platform: linux/amd64
+          archive: /private-builds/${{ github.run_id }}-${{ needs.build.outputs.attempt }}/image.oci.tar
+          archive-sha256: ${{ needs.build.outputs.archive }}
+          digest: ${{ needs.build.outputs.image }}
+          tag: ${{ github.event.release.tag_name }}
+          alias: sha-${{ github.sha }}
+      - name: Confirm both tags
+        env:
+          VERSION: ${{ steps.version.outputs.digest }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          RECORD: ${{ needs.build.outputs.record }}
+        run: |
+          set -euo pipefail
+          test "$VERSION" = "$IMAGE"
+          echo "Verified image $IMAGE with build record $RECORD" >> "$GITHUB_STEP_SUMMARY"

@@ -129,3 +129,5 @@ jobs:
       - run: cargo test --workspace --locked
       # Includes the king bucket layout against the pinned engine.
       - run: cargo test --manifest-path trainer/Cargo.toml --locked
+      - name: Check the managed image verifier with inert local archives
+        run: python3 -B scripts/managed/test_image_record.py
