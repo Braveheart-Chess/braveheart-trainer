@@ -131,3 +131,5 @@ jobs:
       - run: cargo test --manifest-path trainer/Cargo.toml --locked
       - name: Check the managed image verifier with inert local archives
         run: python3 -B scripts/managed/test_image_record.py
+      - name: Check CPU build inputs and encrypted handoff offline
+        run: python3 -B scripts/managed/test_hosted.py

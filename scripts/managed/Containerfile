@@ -7,6 +7,7 @@ USER 65532:65532
 RUN test -w . && test ! -e /opt/braveheart && test ! -L /opt/braveheart \
     && /usr/bin/python3 -IB -c 'import pathlib,sys; sys.exit(sys.version_info < (3,10) or any(pathlib.Path(".").iterdir()))'
 COPY --chown=0:0 runtime/ /opt/braveheart/
-RUN test "$(/opt/braveheart/braveheart-trainer managed-backend)" = cuda
+RUN --mount=type=secret,id=driver,target=/run/secrets/libcuda.so.1,mode=0555 \
+    test "$(LD_LIBRARY_PATH=/run/secrets /opt/braveheart/braveheart-trainer managed-backend)" = cuda
 ENTRYPOINT ["/opt/braveheart/bin/start"]
 CMD []

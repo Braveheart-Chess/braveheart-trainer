@@ -1,0 +1,67 @@
+name: Build managed CUDA image
+
+# Select a protected stable release tag containing this workflow.
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: hosted-cuda-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'Braveheart-Chess/braveheart-trainer' && github.ref_type == 'tag' && github.ref_protected
+    environment: cuda-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a published stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,publishedAt |
+            jq -e --arg tag "$GITHUB_REF_NAME" '.tagName == $tag and .isDraft == false and .isPrerelease == false and (.publishedAt | length > 0)'
+      - name: Check release and protected inputs
+        env: &inputs
+          SOURCE_SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          CUDA_RUNTIME: ${{ vars.CUDA_RUNTIME }}
+          CUDA_VERSION: ${{ vars.CUDA_VERSION }}
+          CUDA_REDIST_SHA256: ${{ vars.CUDA_REDIST_SHA256 }}
+          BUILDKIT_IMAGE: ${{ vars.BUILDKIT_IMAGE }}
+          RECIPIENT: ${{ vars.CUDA_RECIPIENT }}
+          RECIPIENT_SHA256: ${{ vars.CUDA_RECIPIENT_SHA256 }}
+        run: python3 -B scripts/managed/hosted.py preflight
+      - name: Install OCI transport
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+      - name: Build and seal a private review bundle
+        env: *inputs
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$HOME" RUNNER_TEMP="$RUNNER_TEMP" LC_ALL=C \
+            GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            SOURCE_SHA="$SOURCE_SHA" RELEASE_TAG="$RELEASE_TAG" \
+            CUDA_RUNTIME="$CUDA_RUNTIME" CUDA_VERSION="$CUDA_VERSION" \
+            CUDA_REDIST_SHA256="$CUDA_REDIST_SHA256" BUILDKIT_IMAGE="$BUILDKIT_IMAGE" \
+            RECIPIENT="$RECIPIENT" RECIPIENT_SHA256="$RECIPIENT_SHA256" \
+            bash ci/hosted-cuda.sh
+      - name: Retain only the encrypted bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cuda-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/trainer-cuda.tar.gpg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
