@@ -38,9 +38,22 @@ def hash_stream(stream, dest=None, limit=None):
     return "sha256:" + h.hexdigest()
 
 
-def blob(archive, spec, types):
+def canonical(obj, names):
+    # OCI consumers can decode JSON struct fields case-insensitively.
+    keys = {name.casefold(): name for name in names}
+    require(isinstance(obj, dict) and all(keys.get(k.casefold(), k) == k for k in obj),
+            "noncanonical OCI field")
+
+
+def descriptor(spec, types):
+    canonical(spec, ("mediaType", "urls", "data", "size", "digest"))
     require(spec["mediaType"] in types and "urls" not in spec and "data" not in spec
+            and type(spec["size"]) is int and spec["size"] > 0
             and re.fullmatch("sha256:[0-9a-f]{64}", spec["digest"]), "unexpected blob descriptor")
+
+
+def blob(archive, spec, types):
+    descriptor(spec, types)
     member = archive.getmember("blobs/sha256/" + spec["digest"][7:])
     require(member.isfile() and member.size == spec["size"] > 0, "bad blob size")
     stream = archive.extractfile(member)
@@ -90,20 +103,62 @@ def check_layer(stream, kind, diff_id, runtime):
     return bool(seen)
 
 
-def verify_archive(path, expected, base_dir, base_digest, runtime):
+def image_config(image):
+    canonical(image, ("os", "architecture", "config", "rootfs"))
+    canonical(image["rootfs"], ("type", "diff_ids"))
+    spec = image["config"]
+    canonical(spec, ("User", "WorkingDir", "Entrypoint", "Cmd", "Labels", "Env", "Shell",
+                     "OnBuild", "Volumes", "Healthcheck"))
+    require(not any(spec.get(key) for key in ("OnBuild", "Volumes", "Healthcheck"))
+            and spec.get("Shell") in (None, [], ["/bin/sh", "-c"]), "unexpected inherited build or runtime settings")
+    env = spec.get("Env")
+    require(isinstance(env, list) and all(isinstance(item, str) and "=" in item and "\0" not in item
+                                         for item in env), "invalid base environment")
+    values = dict(item.split("=", 1) for item in env)
+    require(len(values) == len(env) and "" not in values
+            and all(p.startswith("/") for p in values.get("PATH", "").split(":"))
+            and not {"LD_PRELOAD", "LD_AUDIT"} & values.keys(), "unsafe base environment")
+
+
+def manifest_shape(manifest):
+    canonical(manifest, ("schemaVersion", "mediaType", "layers", "config", "subject", "artifactType"))
+    require(manifest["mediaType"] == OCI + "manifest.v1+json" and type(manifest["schemaVersion"]) is int
+            and manifest["schemaVersion"] == 2 and isinstance(manifest["layers"], list)
+            and "subject" not in manifest and "artifactType" not in manifest
+            and manifest["config"]["size"] <= 1 << 20, "invalid image manifest")
+
+
+def verify_base(base_dir, base_digest):
+    """Check the approved base before a builder can execute any of its instructions."""
+    for name in ("manifest.json", "config.json"):
+        path = base_dir / name
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 1 << 20,
+                "expected local base metadata")
     base_raw = (base_dir / "manifest.json").read_bytes()
     require(digest(base_raw) == base_digest, "wrong base image")
     base = parse(base_raw)
     original = (base_dir / "config.json").read_bytes()
-    require(base["schemaVersion"] == 2 and base["mediaType"] == OCI + "manifest.v1+json"
-            and base["config"]["mediaType"] == OCI + "config.v1+json"
-            and base["config"]["size"] == len(original) and base["config"]["digest"] == digest(original),
+    manifest_shape(base)
+    descriptor(base["config"], {OCI + "config.v1+json"})
+    require(base["config"]["size"] == len(original) and base["config"]["digest"] == digest(original),
             "wrong base config")
     original = parse(original)
+    image_config(original)
     n = len(base["layers"])
+    ids = original["rootfs"]["diff_ids"]
     require(n and original["os"] == "linux" and original["architecture"] == "amd64"
-            and original["rootfs"]["type"] == "layers" and len(original["rootfs"]["diff_ids"]) == n
-            and not original["config"].get("OnBuild"), "unsupported base")
+            and original["rootfs"]["type"] == "layers" and isinstance(ids, list) and len(ids) == n
+            and all(re.fullmatch("sha256:[0-9a-f]{64}", value) for value in ids),
+            "unsupported base")
+    for layer, diff in zip(base["layers"], ids):
+        descriptor(layer, {LAYER, LAYER + "+gzip"})
+        require(layer["mediaType"] != LAYER or layer["digest"] == diff, "wrong base layer digest")
+    return base, original
+
+
+def verify_archive(path, expected, base_dir, base_digest, runtime):
+    base, original = verify_base(base_dir, base_digest)
+    n = len(base["layers"])
     with tarfile.open(path, mode="r:") as archive:
         members = archive.getmembers()
         require(len({m.name for m in members}) == len(members)
@@ -115,10 +170,9 @@ def verify_archive(path, expected, base_dir, base_digest, runtime):
         spec = index["manifests"][0]
         require(spec["digest"] == expected and spec["size"] <= 1 << 20, "wrong Buildx digest")
         manifest = parse(blob(archive, spec, {OCI + "manifest.v1+json"}).read())
-        require(manifest["mediaType"] == OCI + "manifest.v1+json" and manifest["schemaVersion"] == 2
-                and "subject" not in manifest and "artifactType" not in manifest
-                and manifest["config"]["size"] <= 1 << 20, "invalid image manifest")
+        manifest_shape(manifest)
         cfg = parse(blob(archive, manifest["config"], {OCI + "config.v1+json"}).read())
+        image_config(cfg)
         layers = manifest["layers"]
         ids = cfg["rootfs"]["diff_ids"]
         require(cfg["rootfs"]["type"] == "layers" and len(ids) == len(layers)

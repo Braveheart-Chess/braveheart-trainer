@@ -6,6 +6,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 from zipfile import ZipFile, ZipInfo
@@ -60,10 +61,28 @@ PROGRAMS = ("braveheart-trainer", "nnue-eval", "jaws-gpu-transfer")
 FIXTURE = "8faef862b359dcffdfbc0607ee47315f572d4b1c20ec097520a7849e2d76b6b2"
 
 
-def check_elf(path):
+def check_elf(path, *, standalone=False):
+    """Check ELF64 program headers without executing the candidate."""
+    size = path.stat().st_size
     with path.open("rb") as f:
-        header = f.read(20)
-    require(header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00", "need Linux amd64 programs")
+        header = f.read(64)
+        require(len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
+                and header[7] in (0, 3), "need Linux amd64 programs")
+        kind, machine, version, entry, offset = struct.unpack_from("<HHIQQ", header, 16)
+        length, stride, count = struct.unpack_from("<HHH", header, 52)
+        require(kind in (2, 3) and machine == 62 and version == 1 and length == 64
+                and stride == 56 and count and 64 <= offset <= size - count * stride,
+                "invalid amd64 executable header")
+        f.seek(offset)
+        executable = False
+        for _ in range(count):
+            segment, flags, start, addr, _, length, memory, _ = struct.unpack("<IIQQQQQQ", f.read(stride))
+            require(not standalone or segment not in (2, 3), "transfer client must be statically linked")
+            if segment == 1:  # PT_LOAD
+                require(length <= memory and start + length <= size, "invalid load segment")
+                if flags & 1 and addr <= entry < addr + length:
+                    executable = True
+        require(entry and executable, "missing executable entry point")
 
 
 def programs(pins, rehearsal):
@@ -107,7 +126,7 @@ def describe(dest, rehearsal, create=False):
             require(sha(root / "rehearsal.json") == sha(dest / "descriptor.json"), "rehearsal drift")
     if not rehearsal:
         for name in PROGRAMS:
-            check_elf(root / name)
+            check_elf(root / name, standalone=name == "jaws-gpu-transfer")
     mode = "cpu-reference" if rehearsal else "cuda"
     pins = dict(backend=mode, engine=pin(), files={name: sha(root / name) for name in sorted(paths)})
     require(sha(root / "fixtures/restore-small.json") == sha(work / "fixture.json") == FIXTURE,

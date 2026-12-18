@@ -2,13 +2,15 @@
 import gzip
 import io
 import json
+import struct
 import tarfile
 from pathlib import Path
 import tempfile
 import unittest
 
+from check_build import inputs, toolkit
 from image_record import release, verify_config
-from verify_oci import OCI, digest, parse, verify_archive
+from verify_oci import OCI, digest, parse, verify_archive, verify_base
 
 
 class BuildRecord(unittest.TestCase):
@@ -104,6 +106,8 @@ class ArchiveTest(unittest.TestCase):
             base = blob("layer.v1.tar", self.tar([("base", b"other")]))
         if change == "env":
             cfg["config"]["Env"].append("LD_PRELOAD=other")
+        if change == "alias":
+            cfg["config"]["entrypoint"] = ["/bin/other"]
         payload = self.tar(items) if change != "missing" else self.tar([])
         extra = self.tar([])
         layers = [base, blob("layer.v1.tar+gzip", gzip.compress(payload)), blob("layer.v1.tar", extra)]
@@ -116,6 +120,81 @@ class ArchiveTest(unittest.TestCase):
         self.archive.write_bytes(self.tar(blobs.items()))
         return self.archive, image["digest"], self.work, digest(raw), self.runtime
 
+    def test_toolkit_uses_the_compiler_on_path(self):
+        root = self.work / "cuda"
+        compiler = root / "bin/nvcc"
+        compiler.parent.mkdir(parents=True)
+        compiler.touch(mode=0o755)
+        alias = self.work / "nvcc"
+        alias.symlink_to(compiler)
+        with self.assertRaises(ValueError):
+            toolkit(None, root)
+        with self.assertRaises(ValueError):
+            toolkit(alias, None)
+        (root / "lib64").mkdir()
+        self.assertEqual(toolkit(alias, None), root.resolve())
+        self.assertEqual(toolkit(alias, root), root.resolve())
+        with self.assertRaises(ValueError):
+            toolkit(alias, self.work)
+        compiler.chmod(0o644)
+        with self.assertRaises(ValueError):
+            toolkit(alias, root)
+
+    @staticmethod
+    def elf(machine=62, kind=2, flags=5, segment=1):
+        header = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01", kind, machine, 1,
+                             0x400078, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+        load = struct.pack("<IIQQQQQQ", segment, flags, 0, 0x400000, 0, 121, 121, 4096)
+        return header + load + b"\xc3"
+
+    def test_reject_unsafe_build_inputs_before_compiling(self):
+        _, _, directory, pin, _ = self.build()
+        client = directory / "client"
+        client.write_bytes(self.elf())
+        env = dict(CUDA_RUNTIME="base@" + pin, CUDA_BASE_DIR=directory,
+                   TRANSFER=client, TRANSFER_SHA256=digest(client.read_bytes())[7:])
+        (directory / ".release-please-manifest.json").write_text('{".":"0.1.0"}')
+        inputs(dict(env, RELEASE_TAG="v0.1.0"), directory)
+        with self.assertRaisesRegex(ValueError, "source release"):
+            inputs(dict(env, RELEASE_TAG="v0.1.1"), directory)
+        for field, value in (("CUDA_RUNTIME", "base:latest"), ("TRANSFER_SHA256", "a" * 64)):
+            with self.assertRaises(ValueError):
+                inputs({**env, field: value})
+        for payload in (self.elf()[:20], self.elf()[:-1], self.elf(machine=183), self.elf(kind=1),
+                        self.elf(flags=4), self.elf(segment=3)):
+            client.write_bytes(payload)
+            with self.assertRaises(ValueError):
+                inputs(dict(env, TRANSFER_SHA256=digest(payload)[7:]))
+
+    def test_inherited_settings(self):
+        _, _, directory, _, _ = self.build()
+        original = json.loads((directory / "config.json").read_bytes())
+        manifest = json.loads((directory / "manifest.json").read_bytes())
+        for overrides in (dict(OnBuild=["RUN false"]), dict(Volumes={"/work": {}}),
+                          dict(Healthcheck={"Test": ["CMD", "false"]}), dict(Env=[]),
+                          dict(Env=["PATH=/usr/bin", "PATH=/tmp"]), dict(Env=["PATH=.:/usr/bin"]),
+                          dict(Env=["PATH=/usr/bin", "LD_PRELOAD=other"]), dict(onbuild=["RUN false"]),
+                          dict(Shell=["/bin/other"])):
+            raw = json.dumps(dict(original, config={**original["config"], **overrides})).encode()
+            (directory / "config.json").write_bytes(raw)
+            manifest["config"].update(size=len(raw), digest=digest(raw))
+            meta = json.dumps(manifest).encode()
+            (directory / "manifest.json").write_bytes(meta)
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                verify_base(directory, digest(meta))
+
+    def test_invalid_base_descriptors(self):
+        for part, key, value in (("config", "urls", ["https://example.invalid"]), ("config", "data", "AA=="),
+                                 ("manifest", "artifactType", "other"), ("layer", "size", True),
+                                 ("layer", "mediaType", "unknown"), ("layer", "digest", "sha256:" + "a" * 64)):
+            self.build()
+            path = self.work / "manifest.json"
+            obj = json.loads(path.read_bytes())
+            {"config": obj["config"], "manifest": obj, "layer": obj["layers"][0]}[part][key] = value
+            path.write_text(json.dumps(obj))
+            with self.subTest(part=part, key=key), self.assertRaises(ValueError):
+                verify_base(self.work, digest(path.read_bytes()))
+
     def test_verified_base_and_gzip_runtime(self):
         args = self.build()
         cfg, _ = verify_archive(*args)
@@ -126,7 +205,7 @@ class ArchiveTest(unittest.TestCase):
 
     def test_rehashed_changes_are_refused(self):
         for change in ("substitution", "extra", "duplicate", "link", "traversal", "base", "diff",
-                       "missing", "corrupt", "env"):
+                       "missing", "corrupt", "env", "alias"):
             args = self.build(change)
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify_archive(*args)
