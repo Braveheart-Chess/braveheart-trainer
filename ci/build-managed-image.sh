@@ -9,22 +9,25 @@ cd "$(dirname "$0")/.."
 : "${SOURCE_SHA:?supply the release commit}"
 : "${CUDA_BASE_DIR:?supply the approved OCI base manifest and config directory}"
 out=${1:?fresh absolute private bundle directory}
-[[ "$out" == /* && ! -e "$out" && ! -L "$out" ]] || exit 1
+[[ "$out" =~ ^/[a-zA-Z0-9_./-]+$ && ! -e "$out" && ! -L "$out" ]] || exit 1
 [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 [[ "$CUDA_RUNTIME" =~ ^[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}$ ]] || exit 1
 [[ "$TRANSFER_SHA256" =~ ^[a-f0-9]{64}$ ]] || exit 1
 [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" && "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$SOURCE_SHA" ]] || exit 1
-status=$(git status --porcelain)
+status=$(git status --porcelain --untracked-files=all)
 test -z "$status"
-test "$(uname -sm)" = "Linux x86_64"
-test "$(sha256sum "$TRANSFER" | cut -d' ' -f1)" = "$TRANSFER_SHA256"
+# Resolve the toolkit from the same compiler Cargo will use. Validate the
+# pinned base and transfer client before compilation or any BuildKit step.
+CUDA_PATH=$(python3 -B scripts/managed/check_build.py)
+export CUDA_PATH
 umask 077
 mkdir "$out"
 export CARGO_NET_OFFLINE=true
 cargo build --offline --locked --release --target-dir "$out/control" --manifest-path trainer/Cargo.toml --features restore-test
 cargo build --offline --locked --release --target-dir "$out/cuda" --manifest-path trainer/Cargo.toml --features cuda
 cargo build --offline --locked --release --target-dir "$out/cuda" --bin nnue-eval
-install -m 0555 "$TRANSFER" "$out/cuda/release/jaws-gpu-transfer"
+install -m 0555 -- "$TRANSFER" "$out/cuda/release/jaws-gpu-transfer"
+test "$(sha256sum "$out/cuda/release/jaws-gpu-transfer" | cut -d' ' -f1)" = "$TRANSFER_SHA256"
 python3 -B scripts/managed/package_device.py stage "$out/stage" --bin-dir "$out/cuda/release" \
   --control "$out/control/release/braveheart-trainer"
 mkdir "$out/context"
