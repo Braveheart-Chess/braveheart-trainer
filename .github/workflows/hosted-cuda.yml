@@ -29,8 +29,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease |
-            jq -e --arg tag "$GITHUB_REF_NAME" '.tagName == $tag and .isDraft == false and .isPrerelease == false'
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,publishedAt |
+            jq -e --arg tag "$GITHUB_REF_NAME" '.tagName == $tag and .isDraft == false and .isPrerelease == false and (.publishedAt | length > 0)'
       - name: Check release and protected inputs
         env: &inputs
           SOURCE_SHA: ${{ github.sha }}
@@ -51,6 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           env -i PATH="$PATH" HOME="$HOME" RUNNER_TEMP="$RUNNER_TEMP" LC_ALL=C \
+            GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
             SOURCE_SHA="$SOURCE_SHA" RELEASE_TAG="$RELEASE_TAG" \
             CUDA_RUNTIME="$CUDA_RUNTIME" CUDA_VERSION="$CUDA_VERSION" \
             CUDA_REDIST_SHA256="$CUDA_REDIST_SHA256" BUILDKIT_IMAGE="$BUILDKIT_IMAGE" \

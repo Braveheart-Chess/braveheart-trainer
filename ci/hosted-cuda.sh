@@ -29,10 +29,10 @@ skopeo copy --preserve-digests "docker://$CUDA_RUNTIME" "oci:$CUDA_BASE_DIR/layo
 python3 -B scripts/managed/hosted.py base "$work"
 # docker-container supports the OCI exporter independently of the runner's image store.
 builder="trainer-${work##*.}"
-builder=${builder,,}
+builder=$(printf '%s' "$builder" | tr '[:upper:]' '[:lower:]')
 docker buildx create --name "$builder" --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --bootstrap
 trap 'docker buildx rm "$builder" >/dev/null' EXIT
-export BUILDX_BUILDER="$builder" CUDA_PATH="$work/toolkit" PATH="$work/toolkit/bin:$PATH"
+export BUILDX_BUILDER="$builder" CUDA_PATH="$work/toolkit" PATH="$work/toolkit/probe/bin:$PATH"
 export CARGO_NET_OFFLINE=true GIT_ALLOW_PROTOCOL=file
 export RUSTFLAGS="--remap-path-prefix=$work=/trainer-build --remap-path-prefix=$PWD=/trainer"
 export TRAINER_CPU_BUILD=1

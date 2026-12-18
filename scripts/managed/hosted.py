@@ -41,14 +41,28 @@ def settings(env):
     return key
 
 
-def preflight(env):
-    require((platform.system(), platform.machine()) == ("Linux", "x86_64"), "need Linux amd64")
-    require(sys.version_info >= (3, 12), "need Python 3.12 or newer")
+def check_source(env):
     tag, commit = env["RELEASE_TAG"], env["SOURCE_SHA"]
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and re.fullmatch("[a-f0-9]{40}", commit)
             and output("git", "rev-parse", "HEAD", f"refs/tags/{tag}^{{commit}}").splitlines() == [commit, commit]
             and parse((ROOT / ".release-please-manifest.json").read_bytes()) == {".": tag[1:]}
             and not output("git", "status", "--porcelain", "--untracked-files=all"), "expected clean release tag")
+
+
+def build_identity(env):
+    for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+        require(re.fullmatch("[1-9][0-9]*", env[key]), "invalid GitHub run or attempt")
+    return dict(repository="Braveheart-Chess/braveheart-trainer", tag=env["RELEASE_TAG"],
+                commit=env["SOURCE_SHA"], run=env["GITHUB_RUN_ID"], attempt=env["GITHUB_RUN_ATTEMPT"],
+                runtime=env["CUDA_RUNTIME"], cuda=env["CUDA_VERSION"], redist_sha256=env["CUDA_REDIST_SHA256"],
+                buildkit=env["BUILDKIT_IMAGE"], recipient_sha256=env["RECIPIENT_SHA256"])
+
+
+def preflight(env):
+    require((platform.system(), platform.machine()) == ("Linux", "x86_64"), "need Linux amd64")
+    require(sys.version_info >= (3, 12), "need Python 3.12 or newer")
+    check_source(env)
+    build_identity(env)
     require(shutil.disk_usage(env["RUNNER_TEMP"]).free >= 10 * 2**30, "need 10 GiB free for staging")
     return settings(env)
 
@@ -57,6 +71,7 @@ def fetch(relative, expected, dest):
     require(re.fullmatch(r"[A-Za-z0-9_./-]+", relative) and ".." not in relative
             and not relative.startswith("/") and re.fullmatch(HEX, expected), "invalid redistribution pin")
     subprocess.run(["curl", "--disable", "--fail", "--silent", "--show-error", "--proto", "=https",
+                    "--location", "--max-redirs", "4", "--proto-redir", "=https",
                     "--retry", "2", "--max-time", "600", "--output", dest, REDIST + relative], check=True)
     require(checksum(dest) == expected, "CUDA download digest mismatch")
 
@@ -115,8 +130,31 @@ def prepare(work, env):
         require(target.is_relative_to(root) and target.is_file(), "invalid CUDA library")
     stub = lib / "stubs/libcuda.so"
     require("Library soname: [libcuda.so.1]" in output("readelf", "-d", stub), "wrong CUDA driver stub")
-    (root / "probe").mkdir()
+    compiler = (root / "bin/nvcc").resolve(strict=True)
+    require(compiler.is_relative_to(root) and compiler.is_file() and os.access(compiler, os.X_OK),
+            "invalid CUDA compiler")
+    # Only nvcc belongs on PATH. Other toolkit programs must not shadow host tools.
+    (root / "probe/bin").mkdir(parents=True)
+    (root / "probe/bin/nvcc").symlink_to(compiler)
     (root / "probe/libcuda.so.1").symlink_to(stub.resolve())
+
+
+def check_cuda_links(binary):
+    # Check the built executable without starting it. A compile-time backend
+    # string alone cannot establish which GPU libraries the linker retained.
+    dynamic = output("readelf", "--wide", "--dynamic", binary)
+    libs = re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dynamic)
+    require("(RPATH)" not in dynamic and "(RUNPATH)" not in dynamic, "unexpected library search path")
+    validate_links(libs)
+    return sorted(libs)
+
+
+def validate_links(libs):
+    require(isinstance(libs, list) and all(isinstance(lib, str) and "/" not in lib for lib in libs),
+            "unexpected library search path")
+    require("libcuda.so.1" in libs and
+            all(any(re.fullmatch(name + r"\.so(?:\.[0-9]+)+", lib) for lib in libs)
+                for name in ("libnvrtc", "libcublas")), "missing CUDA driver, NVRTC or cuBLAS dependency")
 
 
 def stage_base(base, runtime):
@@ -133,6 +171,12 @@ def stage_base(base, runtime):
         blob = blobs / layer["digest"][7:]
         require(blob.stat().st_size == layer["size"] and checksum(blob) == layer["digest"][7:],
                 "runtime layer mismatch")
+        # A driver stub belongs exclusively to the link and loader probes.
+        with tarfile.open(blob, "r|*") as archive:
+            for member in archive:
+                name = Path(member.name)
+                require(not ("stubs" in name.parts and re.fullmatch(r"libcuda\.so(?:\.[0-9]+)*", name.name)),
+                        "CUDA driver stub in runtime base")
 
 
 def gpg_command(home, recipient):
@@ -182,22 +226,57 @@ def unpack(archive, folder):
         tar.extractall(folder, members=members, filter=safe)
 
 
+def inventory(out, base):
+    # Hash the complete return, including auxiliary control files that are
+    # deliberately outside the training descriptor. Never follow links.
+    require(all(p.is_dir() and not p.is_symlink() for p in (out, base, out / "stage")), "unsafe bundle root")
+    files = {}
+
+    def add(name, path):
+        require(not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1, "unsafe bundle member")
+        files[name] = checksum(path)
+    for name in ("manifest.json", "config.json"):
+        add("base/" + name, base / name)
+    for name in ("build.json", "record.json", "image.oci.tar"):
+        add(name, out / name)
+    for parent, dirs, names in os.walk(out / "stage", onerror=raise_error):
+        for name in dirs + names:
+            path = Path(parent) / name
+            rel = path.relative_to(out).as_posix()
+            if name in dirs:
+                require(not path.is_symlink(), "unsafe bundle member")
+                files[rel] = None
+            else:
+                add(rel, path)
+    return files
+
+
+def raise_error(error):
+    raise error
+
+
 def verify(folder, env):
     # Only the trusted checkout executes code. The decrypted bundle is data.
     require(folder.is_dir() and not folder.is_symlink() and
             {p.name for p in folder.iterdir()} ==
             {"build.json", "record.json", "image.oci.tar", "hosted.json", "base", "stage"}, "wrong inventory")
-    for path in folder.rglob("*"):
-        require(not path.is_symlink() and (path.is_dir() or (path.is_file() and path.stat().st_nlink == 1)),
-                "unsafe bundle member")
-    require(checksum(folder / "hosted.json") == env["RECEIPT_SHA256"], "wrong protected receipt")
-    receipt = parse((folder / "hosted.json").read_bytes())
+    base = folder / "base"
+    require(base.is_dir() and not base.is_symlink() and
+            {p.name for p in base.iterdir()} == {"config.json", "manifest.json"}, "wrong base inventory")
+    path = folder / "hosted.json"
+    require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1 and
+            path.stat().st_size <= 1 << 20, "unsafe receipt")
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == env["RECEIPT_SHA256"], "wrong protected receipt")
+    receipt = parse(raw)
     require(receipt["format"] == "braveheart-hosted-build/1" and
-            receipt["record_sha256"] == checksum(folder / "record.json") and
-            receipt["build_sha256"] == checksum(folder / "build.json") and
-            receipt["cuda"] == env["CUDA_VERSION"] and receipt["redist_sha256"] == env["CUDA_REDIST_SHA256"] and
-            receipt["buildkit"] == env["BUILDKIT_IMAGE"] and receipt["gpu_tested"] is False and
+            receipt["identity"] == build_identity(env) and receipt["gpu_tested"] is False and
             receipt["publication_authorized"] is False, "protected build settings differ")
+    validate_links(receipt["libraries"])
+    require(re.fullmatch(HEX, receipt["driver_stub_sha256"]) and receipt["rust"] and receipt["buildx"],
+            "missing hosted toolchain evidence")
+    require(receipt["files"] == inventory(folder, base), "returned files differ from receipt")
+    check_source(env)
     with tempfile.TemporaryDirectory() as directory:
         replay = Path(directory)
         for name in ("build.json", "image.oci.tar", "stage"):
@@ -207,32 +286,31 @@ def verify(folder, env):
                        GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file",
                        GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
         subprocess.run([sys.executable, "-B", "scripts/managed/image_record.py", replay],
-                       cwd=ROOT, env=trusted, check=True)
-        require(checksum(replay / "record.json") == receipt["record_sha256"], "different build record")
+                       cwd=ROOT, env=trusted, check=True, capture_output=True)
+        require(checksum(replay / "record.json") == receipt["files"]["record.json"], "different build record")
     print("Verified hosted archive and stage. GPU qualification and publication remain separate.")
 
 
 def seal(work, env):
+    check_source(env)
     require(checksum(work / "review.asc") == env["RECIPIENT_SHA256"], "recipient changed")
     out = work / "out"
+    files = inventory(out, work / "base")
     record = parse((out / "record.json").read_bytes())
     require(record["revision"] == env["SOURCE_SHA"] and record["tag"] == env["RELEASE_TAG"]
             and record["base"] == env["CUDA_RUNTIME"] and record["transfer_sha256"] == TRANSFER_SHA256
-            and record["archive_sha256"] == checksum(out / "image.oci.tar")
-            and record["descriptor_sha256"] == checksum(out / "stage/descriptor.json"), "changed return bundle")
-    for name in ("manifest.json", "config.json"):
-        checksum(work / "base" / name)
-    for item in (out / "stage").rglob("*"):
-        require(not item.is_symlink() and (item.is_dir() or (item.is_file() and item.stat().st_nlink == 1)),
-                "unsafe stage")
-    require((out / "stage").is_dir() and not (out / "stage").is_symlink(), "expected local stage")
-    receipt = dict(format="braveheart-hosted-build/1", record_sha256=checksum(out / "record.json"),
-                   build_sha256=checksum(out / "build.json"), rust=output("rustc", "-vV"),
-                   buildx=output("docker", "buildx", "version"), buildkit=env["BUILDKIT_IMAGE"],
-                   cuda=env["CUDA_VERSION"], redist_sha256=env["CUDA_REDIST_SHA256"],
+            and record["archive_sha256"] == files["image.oci.tar"]
+            and record["descriptor_sha256"] == files["stage/descriptor.json"]
+            and "sha256:" + files["base/manifest.json"] == env["CUDA_RUNTIME"].split("@")[1],
+            "changed return bundle")
+    dependencies = check_cuda_links(out / "stage/runtime/braveheart-trainer")
+    receipt = dict(format="braveheart-hosted-build/1", identity=build_identity(env), files=files,
+                   libraries=dependencies,
+                   rust=output("rustc", "-vV"), buildx=output("docker", "buildx", "version"),
                    driver_stub_sha256=checksum((work / "toolkit/probe/libcuda.so.1").resolve(strict=True)),
                    gpu_tested=False, publication_authorized=False)
     write(work / "hosted.json", receipt)
+    require((work / "hosted.json").stat().st_size <= 1 << 20, "oversized receipt")
     dest = Path(env["RUNNER_TEMP"]) / "trainer-cuda.tar.gpg"
     encrypt(work, dest)
     print("Encrypted bundle SHA-256", checksum(dest))
