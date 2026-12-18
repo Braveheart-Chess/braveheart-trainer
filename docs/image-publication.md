@@ -29,3 +29,54 @@ The private record binds the manifest and archive hashes, base image, dependency
 The publisher cross-checks the tag, source, base, transfer client, descriptor and build record. The workflow pins the Core action by commit. Core checks the complete archive hash against the build output and verifies the manifest digest. It publishes the version and `sha-<full commit>` tags from the same archive. Use only the verified digest after both agree. The action checks both tags before writing. The two writes are separate. If only one succeeded, rerun the failed publisher with the original build attempt and retained bytes. A conflicting tag requires investigation and a new approved version. Never overwrite a tag or rebuild on an interrupted training host.
 
 Before qualification the operator must independently verify the image provenance and descriptor, [bind the checker](managed-gpu.md#cuda-build-boundary), review numbered Batch definitions for the same digest and enroll them separately. Require a fresh restore qualification for the new image and a separate human approval for each campaign. No research datasets, promotion or Production replication are enabled.
+
+## Build on a GitHub-hosted CPU runner
+
+[Build managed CUDA image](../.github/workflows/hosted-cuda.yml) is a manual build for a protected stable release tag that contains the workflow. It uses an Ubuntu 24.04 x64 CPU runner. It needs no self-hosted runner, AWS credentials, GPU, positions bucket or publisher role. GitHub runner time, disk and artifact storage still need budget review. Builds do not start on pull requests, pushes or releases. The separate publishing example above stays inactive.
+
+### Owner setup
+
+Protect the release tag pattern and restrict a GitHub environment named `cuda-build` to reviewed release tags. Require a reviewer for each build. Only use a revision reviewed for this purpose. The manual workflow must be present on the default branch and selected tag. Set the following environment variables after reviewing the inputs independently.
+
+| Variable | Value |
+| --- | --- |
+| `CUDA_RUNTIME` | Anonymous, pullable registry path with an immutable single-platform OCI manifest digest. Use `registry/path@sha256:…`. The image must meet the [runtime requirements](managed-gpu.md#cuda-build-boundary), including Python, compatible glibc, CUDA libraries in the loader cache and an empty writable `/work`. Verify that it contains no driver substitute. |
+| `CUDA_VERSION` | Exact NVIDIA redistribution release label, with three numeric components. Match the runtime and intended driver. |
+| `CUDA_REDIST_SHA256` | SHA-256 of the exact reviewed manifest bytes from `https://developer.download.nvidia.com/compute/cuda/redist/redistrib_<version>.json`. |
+| `BUILDKIT_IMAGE` | Reviewed, anonymously pullable BuildKit image with registry path and SHA-256 digest. Require support for named OCI layout contexts, temporary secret mounts and direct OCI export. |
+| `CUDA_RECIPIENT` | Single-line base64 of one ASCII-armored OpenPGP public encryption key for the reviewer. Use a public identity suitable for workflow logs. |
+| `CUDA_RECIPIENT_SHA256` | SHA-256 of that exact armored key before base64 encoding. Verify its fingerprint independently. Keep the private key off GitHub. |
+
+From a trusted keyring, export only the selected public key. Preserve line endings.
+
+```sh
+gpg --armor --export "$REVIEWER_FINGERPRINT" > reviewer.asc
+shasum -a 256 reviewer.asc
+base64 < reviewer.asc | tr -d '\n'
+```
+
+The [runner script](../ci/hosted-cuda.sh) stages public inputs using the network. The protected NVIDIA manifest must provide Linux x86_64 archives for cuda_cudart with the driver stub, cuda_nvcc, cuda_nvrtc and libcublas, plus libnvjitlink when listed. Check tool and image compatibility before selecting a release. The runner verifies the archive hashes, fetches the locked Cargo dependencies, rebuilds the static transfer client from Worker v0.16.0 with Go 1.27.5 and checks its digest. It uses Rust 1.100.0. The runner requires at least 10 GiB free at preflight. Large images or toolchains may require more. The runtime must already exist. This workflow does not create a CUDA base from a stock Linux image.
+
+The shared build compiles with Cargo offline. Skopeo stages the digest-pinned base locally. Buildx uses it as an OCI layout with networking disabled for build instructions. The GitHub host remains networked. This workflow cannot certify an air-gapped machine. The toolkit driver stub supplies link symbols and the loader name for the two `managed-backend` checks. That command reports the compiled feature without selecting a device. BuildKit mounts the stub temporarily. The image context contains only the staged runtime. The existing verifier compares every added layer against the stage and checks the base, descriptor and immutable source.
+
+### Review a completed build
+
+Select **Build managed CUDA image** in Actions and choose a protected, published release tag. Check the tag, SHA, run and attempt before approving. A failed build is ineligible. The only uploaded file on success is `trainer-cuda.tar.gpg`, with one-day retention requested. Record the ciphertext and hosted receipt digests from the trusted run summary or build step. Reject any different or missing digest. The artifact wrapper ZIP has a separate digest.
+
+On the private review host, use a clean checkout of the exact tagged source. Set `SOURCE_SHA`, `RELEASE_TAG`, `CUDA_RUNTIME`, `CUDA_VERSION`, `CUDA_REDIST_SHA256`, `BUILDKIT_IMAGE` and `RECEIPT_SHA256` from independent review records. Set `ENCRYPTED_SHA256` to the ciphertext checksum and `BUNDLE` to the absolute file path. Use Python 3.12 or later, a trusted PATH and a fresh private directory.
+
+```sh
+set -euo pipefail
+umask 077
+test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$SOURCE_SHA"
+test -z "$(git status --porcelain --untracked-files=all)"
+test "$(shasum -a 256 "$BUNDLE" | cut -d' ' -f1)" = "$ENCRYPTED_SHA256"
+review=$(mktemp -d)
+gpg --output "$review/returned.tar" --decrypt "$BUNDLE"
+python3 -B scripts/managed/hosted.py unpack "$review/returned.tar" "$review/input"
+export SOURCE_SHA RELEASE_TAG CUDA_RUNTIME CUDA_VERSION CUDA_REDIST_SHA256 BUILDKIT_IMAGE RECEIPT_SHA256
+python3 -B scripts/managed/hosted.py verify "$review/input"
+```
+
+The verifier reconstructs the record from the trusted checkout without running returned binaries. Retain the private evidence for review. The hosted receipt is specific to this workflow. It carries no approval to publish, enroll or spend. Keep the separate protected publisher, immutable ECR readback, independent inspector binding and GPU restore qualification gates. The first hosted build still needs to establish that the selected inputs fit the runner, load correctly and export the expected layers.

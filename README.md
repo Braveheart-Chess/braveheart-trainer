@@ -28,6 +28,10 @@ It needs no GPU, cloud credentials or self-play data.
 The [managed workload rehearsal](docs/managed-workload.md) passes the same
 synthetic fixture through a local JAWS guard and independent model inspector.
 
+The [manual CUDA image build](docs/image-publication.md#build-on-a-github-hosted-cpu-runner)
+uses a GitHub-hosted Linux CPU runner and returns an encrypted archive for review.
+It does not start training or publish the image.
+
 ## Moved from the engine repository
 
 These files moved here from `Braveheart-Chess/braveheart` at

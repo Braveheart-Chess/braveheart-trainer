@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -39,8 +40,12 @@ def fixture(reference_trainer, dest):
             "synthetic split changed")
 
 
-def backend(binary):
-    return subprocess.check_output([binary, "managed-backend"], text=True, timeout=10).strip()
+def backend(binary, *, cuda=False):
+    env = None
+    if cuda and os.environ.get("TRAINER_CPU_BUILD") == "1":
+        toolkit = Path(os.environ["CUDA_PATH"])
+        env = dict(PATH="/usr/bin:/bin", LD_LIBRARY_PATH=f"{toolkit}/probe:{toolkit}/lib64")
+    return subprocess.check_output([binary, "managed-backend"], text=True, timeout=10, env=env).strip()
 
 
 def control_digest(work):
@@ -164,7 +169,7 @@ def stage(args):
     require(backend(cpu) == "cpu-reference", "expected independent CPU control")
     source = args.bin_dir.resolve()
     mode = "cpu-reference" if args.rehearsal else "cuda"
-    require(backend(source / "braveheart-trainer") == mode, "incorrect trainer backend")
+    require(backend(source / "braveheart-trainer", cuda=not args.rehearsal) == mode, "incorrect trainer backend")
     shutil.copyfile(ROOT / ".jaws/project.hcl", dest / "project.hcl")
     work = dest / "oracle"
     work.mkdir()

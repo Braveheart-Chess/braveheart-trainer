@@ -20,11 +20,25 @@ test -z "$status"
 # pinned base and transfer client before compilation or any BuildKit step.
 CUDA_PATH=$(python3 -B scripts/managed/check_build.py)
 export CUDA_PATH
+base="$CUDA_RUNTIME"
+options=(--network none --platform linux/amd64 --pull=false --provenance=false --sbom=false)
+cuda_build=(cargo)
+if [[ ${TRAINER_CPU_BUILD:-0} == 1 ]]; then
+  # No driver on the host. Pass the link stub only to the CUDA build, and
+  # mount it for one loader check in BuildKit. Never copy it into runtime/.
+  stub="$CUDA_PATH/probe/libcuda.so.1"
+  test -f "$stub" && test "$stub" -ef "$CUDA_PATH/lib64/stubs/libcuda.so" || exit 1
+  test -d "$CUDA_BASE_DIR/layout"
+  cuda_build=(env "LIBRARY_PATH=$CUDA_PATH/lib64/stubs" cargo)
+  base=trainer-base
+  options+=(--build-context "trainer-base=oci-layout://$CUDA_BASE_DIR/layout@${CUDA_RUNTIME#*@}"
+           --secret "id=driver,src=$stub" --no-cache)
+fi
 umask 077
 mkdir "$out"
 export CARGO_NET_OFFLINE=true
 cargo build --offline --locked --release --target-dir "$out/control" --manifest-path trainer/Cargo.toml --features restore-test
-cargo build --offline --locked --release --target-dir "$out/cuda" --manifest-path trainer/Cargo.toml --features cuda
+"${cuda_build[@]}" build --offline --locked --release --target-dir "$out/cuda" --manifest-path trainer/Cargo.toml --features cuda
 cargo build --offline --locked --release --target-dir "$out/cuda" --bin nnue-eval
 install -m 0555 -- "$TRANSFER" "$out/cuda/release/jaws-gpu-transfer"
 test "$(sha256sum "$out/cuda/release/jaws-gpu-transfer" | cut -d' ' -f1)" = "$TRANSFER_SHA256"
@@ -34,8 +48,8 @@ mkdir "$out/context"
 cp -a "$out/stage/runtime" "$out/context/"
 descriptor=$(sha256sum "$out/stage/descriptor.json" | cut -d' ' -f1)
 # Single-platform OCI manifest. The separate record carries source and lock provenance.
-docker buildx build --network none --platform linux/amd64 --pull=false --provenance=false --sbom=false \
-  --build-arg "CUDA_RUNTIME=$CUDA_RUNTIME" --file scripts/managed/Containerfile \
+docker buildx build \
+  "${options[@]}" --build-arg "CUDA_RUNTIME=$base" --file scripts/managed/Containerfile \
   --label "org.opencontainers.image.revision=$SOURCE_SHA" --label "org.opencontainers.image.version=$RELEASE_TAG" \
   --label "io.braveheart.trainer.descriptor.sha256=$descriptor" \
   --metadata-file "$out/build.json" --output "type=oci,oci-mediatypes=true,compression=gzip,dest=$out/image.oci.tar" "$out/context"
