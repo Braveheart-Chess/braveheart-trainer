@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.7.0...v0.7.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **gpu:** validate managed image inputs before building ([#55](https://github.com/Braveheart-Chess/braveheart-trainer/issues/55)) ([9c86017](https://github.com/Braveheart-Chess/braveheart-trainer/commit/9c860174cf20d01ecf9e767d5c9309e7d9e202a8))
+
 ## [0.7.0](https://github.com/Braveheart-Chess/braveheart-trainer/compare/v0.6.0...v0.7.0) (2026-12-16)
 
 
